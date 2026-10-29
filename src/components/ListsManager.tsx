@@ -1599,10 +1599,14 @@ export default function ListsManager({
                       </div>
                     ) : (
                       <>
-                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <div 
+                          onClick={() => setSelectedProfile({ type: "trailer", name: trailer })}
+                          className="flex items-center gap-2 cursor-pointer flex-1 min-w-0"
+                          title="انقر لفتح البطاقة الفنية الشاملة للمقطورة وسجل قطع الغيار والشاحنات المقترنة"
+                        >
                           <div className="w-2 h-2 rounded-full bg-purple-500 shrink-0"></div>
                           <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                            <span className="text-xs.5 font-black text-slate-800 truncate font-mono">
+                            <span className="text-xs.5 font-black text-slate-800 hover:text-purple-700 truncate transition font-mono">
                               {trailer}
                             </span>
                             {spec?.type && (
@@ -1624,6 +1628,15 @@ export default function ListsManager({
                         </div>
                         
                         <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProfile({ type: "trailer", name: trailer })}
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-purple-50 hover:bg-purple-600 hover:text-white text-purple-700 text-[11px] font-bold rounded-lg border border-purple-100 transition cursor-pointer shadow-2xs"
+                            title="عرض البطاقة الفنية للمقطورة وسجل قطع الغيار والدخول والخروج"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span className="hidden sm:inline">البطاقة الفنية</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleStartEditTrailer(originalIndex, trailer)}
@@ -2611,7 +2624,7 @@ export default function ListsManager({
                     disabled={isLoading}
                     value={newDriver}
                     onChange={(e) => setNewDriver(e.target.value)}
-                    placeholder="مثال: سليمان الدوسري أو محمد العمراني..."
+                    placeholder="مثال: يوسف نوبلي أو موساوي محمد صالح..."
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 text-slate-800"
                   />
                 </div>

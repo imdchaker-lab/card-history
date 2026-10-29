@@ -714,10 +714,15 @@ function loadConfig(): AppConfig {
     } else {
       config = {
         db_path: "./maintenance.db",
-        default_vehicles: ["شاحنة ACTROS - 2042", "شاحنة VOLVO - FH16"],
-        default_drivers: ["أحمد محمد الحارثي", "سليمان خالد الدوسري"],
-        default_work_teams: ["مجموعة ميكانيكا ورشة أ", "مجموعة الكهرباء ورشة ب"],
-        default_workers: ["ميكانيكي م. سليم الحربي", "كهربائي م. علي الجابري", "فني ميكانيكا خالد العتيبي", "كهربائي سيارات فهد سليمان", "فني هيدروليك يوسف الغامدي", "مساعد فني رائد الحازمي"],
+        default_vehicles: [],
+        default_drivers: [],
+        default_work_teams: [],
+        default_workers: [],
+        default_trailers: [],
+        default_machines: [],
+        vehicle_specs: {},
+        trailer_specs: {},
+        machine_specs: {},
         html_template: ""
       };
     }
@@ -725,10 +730,15 @@ function loadConfig(): AppConfig {
     console.error("Error loading config.json, using fallback defaults:", error);
     config = {
       db_path: "./maintenance.db",
-      default_vehicles: ["شاحنة ACTROS - 2042", "شاحنة VOLVO - FH16"],
-      default_drivers: ["أحمد محمد الحارثي", "سليمان خالد الدوسري"],
-      default_work_teams: ["مجموعة ميكانيكا ورشة أ", "مجموعة الكهرباء ورشة ب"],
-      default_workers: ["ميكانيكي م. سليم الحربي", "كهربائي م. علي الجابري", "فني ميكانيكا خالد العتيبي", "كهربائي سيارات فهد سليمان", "فني هيدروليك يوسف الغامدي", "مساعد فني رائد الحازمي"],
+      default_vehicles: [],
+      default_drivers: [],
+      default_work_teams: [],
+      default_workers: [],
+      default_trailers: [],
+      default_machines: [],
+      vehicle_specs: {},
+      trailer_specs: {},
+      machine_specs: {},
       html_template: ""
     };
   }
@@ -750,26 +760,51 @@ function loadConfig(): AppConfig {
     config.worker_phones = {};
   }
   if (!config.vehicle_specs) {
-    config.vehicle_specs = {
-      "203.525.16": { model: "MAN", wheel_config: "2X4" },
-      "184.522.16": { model: "MAN TGX", wheel_config: "2X4" },
-      "شاحنة ACTROS - 2042": { model: "Mercedes Actros", wheel_config: "6X4" }
-    };
+    config.vehicle_specs = {};
   }
   if (!config.trailer_specs) {
-    config.trailer_specs = {
-      "316.815.39": { type: "مقطورة ستائر", axles: "3 محاور" },
-      "مقطورة SCHMITZ - CARGOBULL": { type: "مقطورة مبردة", axles: "3 محاور" },
-      "مقطورة جوانب KÖGEL": { type: "مقطورة جوانب", axles: "3 محاور" }
-    };
+    config.trailer_specs = {};
+  }
+  if (!config.default_vehicles) {
+    config.default_vehicles = [];
+  }
+  if (!config.default_drivers) {
+    config.default_drivers = [];
+  }
+  if (!config.default_workers) {
+    config.default_workers = [];
+  }
+  if (!config.default_work_teams) {
+    config.default_work_teams = [];
   }
   if (!config.default_trailers) {
-    config.default_trailers = [
-      "316.815.39",
-      "مقطورة SCHMITZ - CARGOBULL",
-      "مقطورة جوانب KÖGEL"
-    ];
+    config.default_trailers = [];
   }
+
+  // Auto-sync valid historical trailers from maintenance database
+  try {
+    const dbFilePath = config.db_path || "./maintenance.db";
+    if (fs.existsSync(dbFilePath)) {
+      const dbCards = loadDatabase(dbFilePath);
+      const invalidKeywords = ["بدون", "بلاش", "بلا", "لاشي", "الحافلة", "—", "-"];
+      let added = false;
+      dbCards.forEach(c => {
+        const t = (c.trailer_id || "").replace(/\*$/, "").trim();
+        if (t && t.length >= 2 && !invalidKeywords.some(k => t.includes(k))) {
+          if (!config.default_trailers.some(dt => dt.trim().toLowerCase() === t.toLowerCase())) {
+            config.default_trailers.push(t);
+            added = true;
+          }
+        }
+      });
+      if (added) {
+        config.default_trailers.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      }
+    }
+  } catch (e) {
+    // ignore
+  }
+
   if (!config.default_machines) {
     config.default_machines = [];
   }

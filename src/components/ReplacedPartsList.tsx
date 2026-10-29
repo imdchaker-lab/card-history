@@ -838,26 +838,28 @@ export default function ReplacedPartsList({
                               <Cog className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                               <span>آلة: {p.machineName || p.vehicleId || "معدة ورشة"}</span>
                             </button>
-                          ) : p.partTarget === "trailer" ? (
+                          ) : p.partTarget === "trailer" || (!p.vehicleId && p.trailerId) ? (
                             <button
                               type="button"
-                              onClick={() => p.trailerId && setSelectedProfile({ type: "vehicle", name: p.trailerId })}
+                              onClick={() => p.trailerId && setSelectedProfile({ type: "trailer", name: p.trailerId })}
                               className="flex items-center gap-1.5 font-bold text-purple-900 bg-purple-50 hover:bg-purple-100 px-2 py-0.5 rounded border border-purple-200/80 text-xs w-fit cursor-pointer transition text-right"
                               title="عرض البطاقة الفنية للمقطورة"
                             >
                               <Truck className="w-3.5 h-3.5 text-purple-600 shrink-0" />
                               <span>مقطورة: {p.trailerId || "غير محددة"}</span>
                             </button>
-                          ) : (
+                          ) : p.vehicleId ? (
                             <button
                               type="button"
-                              onClick={() => p.vehicleId && setSelectedProfile({ type: "vehicle", name: p.vehicleId })}
+                              onClick={() => setSelectedProfile({ type: "vehicle", name: p.vehicleId })}
                               className="flex items-center gap-1.5 font-bold text-slate-800 hover:text-blue-700 cursor-pointer transition font-mono text-right"
                               title="عرض البطاقة الفنية للمركبة"
                             >
                               <Truck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <span>{p.vehicleId ? `شاحنة: ${p.vehicleId}` : (p.trailerId ? `مقطورة: ${p.trailerId}` : "—")}</span>
+                              <span>{`مركبة: ${p.vehicleId}`}</span>
                             </button>
+                          ) : (
+                            <span className="text-slate-400">—</span>
                           )}
                         </div>
                       </td>
@@ -978,17 +980,29 @@ export default function ReplacedPartsList({
                           <Cog className="w-3 h-3 text-amber-600 shrink-0" />
                           <span className="truncate">آلة: {p.machineName || p.vehicleId}</span>
                         </button>
-                      ) : p.vehicleId || p.trailerId ? (
+                      ) : p.partTarget === "trailer" || (!p.vehicleId && p.trailerId) ? (
                         <button
                           type="button"
                           onClick={() => {
-                            const name = p.vehicleId || p.trailerId;
-                            if (name) setSelectedProfile({ type: "vehicle", name });
+                            if (p.trailerId) setSelectedProfile({ type: "trailer", name: p.trailerId });
+                          }}
+                          className="font-bold text-purple-700 hover:underline cursor-pointer flex items-center gap-1 mt-0.5 truncate text-xs"
+                          title="عرض البطاقة الفنية للمقطورة"
+                        >
+                          <Truck className="w-3 h-3 text-purple-600 shrink-0" />
+                          <span className="truncate">مقطورة: {p.trailerId}</span>
+                        </button>
+                      ) : p.vehicleId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedProfile({ type: "vehicle", name: p.vehicleId });
                           }}
                           className="font-bold text-blue-700 hover:underline cursor-pointer flex items-center gap-1 mt-0.5 truncate text-xs"
+                          title="عرض البطاقة الفنية للمركبة"
                         >
                           <Truck className="w-3 h-3 text-blue-600 shrink-0" />
-                          <span className="truncate">{p.vehicleId ? `شاحنة ${p.vehicleId}` : `مقطورة ${p.trailerId}`}</span>
+                          <span className="truncate">مركبة: {p.vehicleId}</span>
                         </button>
                       ) : (
                         <span className="text-slate-400">—</span>

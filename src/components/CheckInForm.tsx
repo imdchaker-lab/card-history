@@ -4,13 +4,22 @@
  */
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { MaintenanceCard, VehicleSpec, TrailerSpec } from "../types";
+import { 
+  MaintenanceCard, 
+  VehicleSpec, 
+  TrailerSpec,
+  VEHICLE_MODEL_PRESETS,
+  VEHICLE_WHEEL_AXLE_PRESETS,
+  TRAILER_TYPE_PRESETS,
+  TRAILER_AXLE_WHEEL_PRESETS
+} from "../types";
 import { 
   Truck, 
   User, 
   Calendar, 
   FileText, 
   PlusCircle, 
+  Plus,
   CheckCircle, 
   Sparkles, 
   ChevronDown, 
@@ -82,6 +91,22 @@ export default function CheckInForm({
   const [showVehicleDropdown, setShowVehicleDropdown] = useState(false);
   const [showDriverDropdown, setShowDriverDropdown] = useState(false);
   const [autoFillNotice, setAutoFillNotice] = useState<AutoFillNotice | null>(null);
+
+  // Quick Unlisted Trailer Modal state
+  const [showAddTrailerModal, setShowAddTrailerModal] = useState(false);
+  const [newTrailerNum, setNewTrailerNum] = useState("");
+  const [newTrailerType, setNewTrailerType] = useState("");
+  const [newTrailerAxles, setNewTrailerAxles] = useState("");
+  const [isSavingTrailer, setIsSavingTrailer] = useState(false);
+  const [trailerModalError, setTrailerModalError] = useState("");
+
+  // Quick Unlisted Vehicle Modal state
+  const [showAddVehicleModal, setShowAddVehicleModal] = useState(false);
+  const [newVehicleNum, setNewVehicleNum] = useState("");
+  const [newVehicleModel, setNewVehicleModel] = useState("");
+  const [newVehicleWheels, setNewVehicleWheels] = useState("");
+  const [isSavingVehicle, setIsSavingVehicle] = useState(false);
+  const [vehicleModalError, setVehicleModalError] = useState("");
 
   const vehicleWrapperRef = useRef<HTMLDivElement>(null);
   const driverWrapperRef = useRef<HTMLDivElement>(null);
@@ -286,6 +311,126 @@ export default function CheckInForm({
     }
   };
 
+  // Save new unlisted trailer directly to fleet and auto-select
+  const handleSaveUnlistedTrailer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newTrailerNum.trim();
+    if (!trimmed) {
+      setTrailerModalError("يرجى إدخال رقم أو ترقيم المقطورة");
+      return;
+    }
+
+    setIsSavingTrailer(true);
+    setTrailerModalError("");
+    try {
+      const cfgRes = await fetch("/api/config");
+      const cfg = cfgRes.ok ? await cfgRes.json() : {};
+
+      const currentTrailers: string[] = cfg.default_trailers || [...defaultTrailers];
+      const currentTrailerSpecs: Record<string, TrailerSpec> = cfg.trailer_specs || { ...trailerSpecs };
+
+      if (!currentTrailers.some(t => t.trim().toLowerCase() === trimmed.toLowerCase())) {
+        currentTrailers.push(trimmed);
+        currentTrailers.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      }
+
+      if (newTrailerType.trim() || newTrailerAxles.trim()) {
+        currentTrailerSpecs[trimmed] = {
+          type: newTrailerType.trim() || undefined,
+          axles: newTrailerAxles.trim() || undefined,
+        };
+      }
+
+      const saveRes = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          default_trailers: currentTrailers,
+          trailer_specs: currentTrailerSpecs
+        })
+      });
+
+      if (saveRes.ok) {
+        setTrailerId(trimmed);
+        setTrailerType(newTrailerType.trim());
+        setTrailerWheelConfig(newTrailerAxles.trim());
+        setShowAddTrailerModal(false);
+        setNewTrailerNum("");
+        setNewTrailerType("");
+        setNewTrailerAxles("");
+        if (onSuccess) onSuccess();
+      } else {
+        const errData = await saveRes.json().catch(() => ({}));
+        setTrailerModalError(errData.error || "فشل حفظ المقطورة في الأسطول");
+      }
+    } catch (err: any) {
+      setTrailerModalError(err?.message || "حدث خطأ أثناء حفظ المقطورة");
+    } finally {
+      setIsSavingTrailer(false);
+    }
+  };
+
+  // Save new unlisted vehicle directly to fleet and auto-select
+  const handleSaveUnlistedVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newVehicleNum.trim();
+    if (!trimmed) {
+      setVehicleModalError("يرجى إدخال رقم أو ترقيم المركبة");
+      return;
+    }
+
+    setIsSavingVehicle(true);
+    setVehicleModalError("");
+    try {
+      const cfgRes = await fetch("/api/config");
+      const cfg = cfgRes.ok ? await cfgRes.json() : {};
+
+      const currentVehicles: string[] = cfg.default_vehicles || [...defaultVehicles];
+      const currentVehicleSpecs: Record<string, VehicleSpec> = cfg.vehicle_specs || { ...vehicleSpecs };
+
+      if (!currentVehicles.some(v => v.trim().toLowerCase() === trimmed.toLowerCase())) {
+        currentVehicles.push(trimmed);
+        currentVehicles.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      }
+
+      if (newVehicleModel.trim() || newVehicleWheels.trim()) {
+        currentVehicleSpecs[trimmed] = {
+          model: newVehicleModel.trim() || undefined,
+          wheel_config: newVehicleWheels.trim() || undefined,
+        };
+      }
+
+      const saveRes = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          default_vehicles: currentVehicles,
+          vehicle_specs: currentVehicleSpecs
+        })
+      });
+
+      if (saveRes.ok) {
+        setVehicleId(trimmed);
+        setVehicleModel(newVehicleModel.trim());
+        setVehicleWheelConfig(newVehicleWheels.trim());
+        setVehicleSearchQuery("");
+        setShowVehicleDropdown(false);
+        setShowAddVehicleModal(false);
+        setNewVehicleNum("");
+        setNewVehicleModel("");
+        setNewVehicleWheels("");
+        if (onSuccess) onSuccess();
+      } else {
+        const errData = await saveRes.json().catch(() => ({}));
+        setVehicleModalError(errData.error || "فشل حفظ المركبة في الأسطول");
+      }
+    } catch (err: any) {
+      setVehicleModalError(err?.message || "حدث خطأ أثناء حفظ المركبة");
+    } finally {
+      setIsSavingVehicle(false);
+    }
+  };
+
   // Registered Fleet Vehicles list (ONLY from defaultVehicles)
   const registeredFleetVehicles = useMemo(() => {
     return defaultVehicles || [];
@@ -377,10 +522,12 @@ export default function CheckInForm({
       }
     }
 
-    // Verify trailer must be from registered trailers
-    if (hasTrailer && defaultTrailers && defaultTrailers.length > 0) {
-      const matchTrailer = defaultTrailers.some(t => t.trim().toLowerCase() === trailerId.trim().toLowerCase());
-      if (!matchTrailer) {
+    // Verify trailer must be from registered trailers or historical maintenance database
+    if (hasTrailer) {
+      const cleanT = trailerId.trim().toLowerCase();
+      const matchInConfig = defaultTrailers && defaultTrailers.some(t => t.trim().toLowerCase() === cleanT);
+      const matchInHistory = cards && cards.some(c => c.trailer_id && c.trailer_id.replace(/\*$/, "").trim().toLowerCase() === cleanT);
+      if (!matchInConfig && !matchInHistory) {
         setErrorWord(`المقطورة "${trailerId}" غير مسجلة في قائمة المقطورات المعتمدة. يرجى اختيار مقطورة من القائمة أو إضافتها أولاً من إدارة القوائم والأسطول.`);
         return;
       }
@@ -569,13 +716,25 @@ export default function CheckInForm({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
           {/* Vehicle ID with strictly Fleet Recalled Specifications */}
           <div className="space-y-1.5 relative" ref={vehicleWrapperRef}>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
-              <span className="flex items-center gap-1">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
                 <span className="text-black font-black" style={{ fontSize: "18px" }}>رقم المركبة</span>
                 <span className="text-slate-500 text-[10px] font-normal">(مطلوب إن لم توجد مقطورة)</span>
-              </span>
-              <span className="text-[10px] text-blue-600 font-normal">استدعاء حصري من الأسطول المعتمد</span>
-            </label>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewVehicleNum(vehicleSearchQuery.trim());
+                  setVehicleModalError("");
+                  setShowAddVehicleModal(true);
+                }}
+                className="text-[11px] text-blue-700 hover:text-blue-900 font-bold flex items-center gap-1 cursor-pointer bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg border border-blue-200 transition shadow-2xs"
+                title="إضافة مركبة غير مدرجة في الأسطول المعتمد"
+              >
+                <Plus className="w-3.5 h-3.5 text-blue-700" />
+                <span>+ إضافة مركبة غير مدرجة</span>
+              </button>
+            </div>
 
             {vehicleId ? (
               /* Selected Fleet Vehicle Spec Card */
@@ -663,23 +822,26 @@ export default function CheckInForm({
                     </div>
 
                     {filteredVehicles.length === 0 ? (
-                      <div className="p-4 text-center space-y-2 bg-amber-50/70">
+                      <div className="p-4 text-center space-y-2.5 bg-amber-50/70">
                         <p className="text-xs font-bold text-amber-900">
                           المركبة "{vehicleSearchQuery}" غير مسجلة في الأسطول المعتمد!
                         </p>
                         <p className="text-[11px] text-slate-600">
-                          لا يمكن إنشاء مركبة جديدة هنا. يجب إضافتها أولاً في إدارة القوائم والأسطول مع تحديد المحاور والعجلات.
+                          يمكنك إضافتها واعتمادها في الأسطول فوراً دون مغادرة صفحة الدخول:
                         </p>
-                        {onNavigateTab && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigateTab("lists")}
-                            className="mt-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-extrabold flex items-center gap-1.5 justify-center mx-auto transition cursor-pointer shadow-2xs"
-                          >
-                            <PlusCircle className="w-3.5 h-3.5" />
-                            <span>الانتقال لإدارة القوائم والأسطول لإضافة المركبة</span>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewVehicleNum(vehicleSearchQuery.trim());
+                            setVehicleModalError("");
+                            setShowAddVehicleModal(true);
+                            setShowVehicleDropdown(false);
+                          }}
+                          className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-extrabold flex items-center gap-1.5 justify-center mx-auto transition cursor-pointer shadow-xs"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>+ إضافة واعتماد المركبة "{vehicleSearchQuery}" الآن</span>
+                        </button>
                       </div>
                     ) : (
                       filteredVehicles.map((v) => {
@@ -851,17 +1013,18 @@ export default function CheckInForm({
                 <span className="text-black font-black" style={{ fontSize: "18px" }}>المقطورة المرافقة</span>
                 <span className="text-slate-500 text-[10px] font-normal">(اختياري أو مطلوب إن لم يحدد رأس قاطرة)</span>
               </label>
-              {onNavigateTab && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab("lists")}
-                  className="text-[11px] text-purple-700 hover:text-purple-900 font-bold hover:underline flex items-center gap-1 cursor-pointer"
-                  title="الانتقال إلى إدارة المقطورات لإضافة مقطورة جديدة أو تعديل بياناتها"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>+ إدارة المقطورات بالأسطول</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setTrailerModalError("");
+                  setShowAddTrailerModal(true);
+                }}
+                className="text-[11px] text-purple-700 hover:text-purple-900 font-bold flex items-center gap-1 cursor-pointer bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-lg border border-purple-200 transition shadow-2xs"
+                title="إضافة مقطورة غير مدرجة في الأسطول المعتمد"
+              >
+                <Plus className="w-3.5 h-3.5 text-purple-700" />
+                <span>+ إضافة مقطورة غير مدرجة</span>
+              </button>
             </div>
 
             <div className="relative">
@@ -883,6 +1046,12 @@ export default function CheckInForm({
                 className="w-full px-3.5 sm:px-4 py-2.5 sm:py-3 bg-white border-2 border-black rounded-lg focus:border-black focus:ring-2 focus:ring-black/10 focus:outline-none transition-all text-black font-bold text-sm min-h-[44px] cursor-pointer"
               >
                 <option value="">-- بدون مقطورة (لا توجد مقطورة مرافقة) --</option>
+                {/* Ensure recalled trailer from history is visibly selected if not already present in defaultTrailers */}
+                {trailerId && !defaultTrailers.some(t => t.trim().toLowerCase() === trailerId.trim().toLowerCase()) && (
+                  <option value={trailerId}>
+                    {trailerId} (مستدعاة من السجل السابق)
+                  </option>
+                )}
                 {defaultTrailers.map((t) => {
                   const spec = trailerSpecs[t.trim()];
                   const specText = spec ? [spec.type, spec.axles].filter(Boolean).join(" • ") : "";
@@ -1310,6 +1479,250 @@ export default function CheckInForm({
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Modal: Add Unlisted Vehicle */}
+      {showAddVehicleModal && (
+        <div 
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-fadeIn"
+          style={{ direction: 'rtl' }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingVehicle) setShowAddVehicleModal(false);
+          }}
+        >
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden text-right flex flex-col max-h-[92vh]">
+            <div className="p-4 bg-blue-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-blue-700 rounded-xl shadow-xs">
+                  <Truck className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black">
+                    إضافة مركبة غير مدرجة إلى الأسطول
+                  </h3>
+                  <p className="text-[11px] text-blue-100 font-semibold mt-0.5">
+                    تسجيل واعتماد فوري للمركبة في الأسطول واستدعاؤها مباشرة في نموذج الدخول
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddVehicleModal(false)}
+                className="p-1.5 text-blue-100 hover:text-white hover:bg-blue-700 rounded-lg transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveUnlistedVehicle} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {vehicleModalError && (
+                <div className="bg-rose-50 border-r-4 border-rose-500 text-rose-800 p-3 rounded-xl text-xs font-bold">
+                  {vehicleModalError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  رقم / لوحة ترقيم المركبة <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  disabled={isSavingVehicle}
+                  value={newVehicleNum}
+                  onChange={(e) => setNewVehicleNum(e.target.value)}
+                  placeholder="مثال: 172.525.16 أو شاحنة مان 04..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-black focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 text-slate-800 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  طراز ونوع المركبة (اختياري)
+                </label>
+                <input
+                  type="text"
+                  list="vehicle-modal-presets"
+                  disabled={isSavingVehicle}
+                  value={newVehicleModel}
+                  onChange={(e) => setNewVehicleModel(e.target.value)}
+                  placeholder="اختر من القائمة أو اكتب الطراز (شاحنة، سيارة، حافلة، كلارك، جرافة...)"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 text-slate-800"
+                />
+                <datalist id="vehicle-modal-presets">
+                  {VEHICLE_MODEL_PRESETS.map((p) => (
+                    <option key={p} value={p} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  المحاور وتوزيع العجلات (اختياري)
+                </label>
+                <select
+                  disabled={isSavingVehicle}
+                  value={newVehicleWheels}
+                  onChange={(e) => setNewVehicleWheels(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 text-slate-800"
+                >
+                  <option value="">-- اختر توزيع المحاور والعجلات --</option>
+                  {VEHICLE_WHEEL_AXLE_PRESETS.map((w) => (
+                    <option key={w} value={w}>{w}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingVehicle}
+                  onClick={() => setShowAddVehicleModal(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingVehicle}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold transition cursor-pointer shadow-xs flex items-center gap-1.5"
+                >
+                  {isSavingVehicle ? (
+                    <span>جاري الحفظ...</span>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4" />
+                      <span>حفظ واعتماد المركبة واستدعاؤها</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Modal: Add Unlisted Trailer */}
+      {showAddTrailerModal && (
+        <div 
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-fadeIn"
+          style={{ direction: 'rtl' }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingTrailer) setShowAddTrailerModal(false);
+          }}
+        >
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden text-right flex flex-col max-h-[92vh]">
+            <div className="p-4 bg-purple-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-purple-700 rounded-xl shadow-xs">
+                  <Layers className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black">
+                    إضافة مقطورة غير مدرجة إلى الأسطول
+                  </h3>
+                  <p className="text-[11px] text-purple-100 font-semibold mt-0.5">
+                    تسجيل واعتماد فوري للمقطورة في الأسطول واستدعاؤها مباشرة في نموذج الدخول
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddTrailerModal(false)}
+                className="p-1.5 text-purple-100 hover:text-white hover:bg-purple-700 rounded-lg transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveUnlistedTrailer} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {trailerModalError && (
+                <div className="bg-rose-50 border-r-4 border-rose-500 text-rose-800 p-3 rounded-xl text-xs font-bold">
+                  {trailerModalError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  رقم / ترقيم المقطورة <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  disabled={isSavingTrailer}
+                  value={newTrailerNum}
+                  onChange={(e) => setNewTrailerNum(e.target.value)}
+                  placeholder="مثال: 656.825.39 أو مقطورة جوانب..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-black focus:outline-none focus:border-purple-600 focus:ring-2 focus:ring-purple-100 text-slate-800 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  نوع المقطورة (اختياري)
+                </label>
+                <input
+                  type="text"
+                  list="trailer-modal-presets"
+                  disabled={isSavingTrailer}
+                  value={newTrailerType}
+                  onChange={(e) => setNewTrailerType(e.target.value)}
+                  placeholder="اختر من القائمة أو اكتب النوع (مقطورة ستائر، صهريج، جوانب، مبردة...)"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-purple-600 focus:ring-2 focus:ring-purple-100 text-slate-800"
+                />
+                <datalist id="trailer-modal-presets">
+                  {TRAILER_TYPE_PRESETS.map((t) => (
+                    <option key={t} value={t} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  المحاور والعجلات (اختياري)
+                </label>
+                <select
+                  disabled={isSavingTrailer}
+                  value={newTrailerAxles}
+                  onChange={(e) => setNewTrailerAxles(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-purple-600 focus:ring-2 focus:ring-purple-100 text-slate-800"
+                >
+                  <option value="">-- اختر عدد المحاور وتوزيع العجلات --</option>
+                  {TRAILER_AXLE_WHEEL_PRESETS.map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingTrailer}
+                  onClick={() => setShowAddTrailerModal(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingTrailer}
+                  className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-extrabold transition cursor-pointer shadow-xs flex items-center gap-1.5"
+                >
+                  {isSavingTrailer ? (
+                    <span>جاري الحفظ...</span>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4" />
+                      <span>حفظ واعتماد المقطورة واستدعاؤها</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

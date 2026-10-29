@@ -27,7 +27,7 @@ import {
   Cog
 } from "lucide-react";
 
-export type ProfileType = "driver" | "worker" | "vehicle" | "machine";
+export type ProfileType = "driver" | "worker" | "vehicle" | "machine" | "trailer";
 
 interface TechnicalCardModalProps {
   type: ProfileType;
@@ -206,6 +206,8 @@ export default function TechnicalCardModal({
   const targetCards = useMemo(() => {
     if (type === "driver") {
       return cards.filter(c => c.driver_name && c.driver_name.trim().toLowerCase() === cleanTarget);
+    } else if (type === "trailer") {
+      return cards.filter(c => c.trailer_id && c.trailer_id.replace(/\*$/, "").trim().toLowerCase() === cleanTarget);
     } else if (type === "vehicle" || type === "machine") {
       return cards.filter(c => 
         (c.vehicle_id && c.vehicle_id.trim().toLowerCase() === cleanTarget) ||
@@ -227,6 +229,9 @@ export default function TechnicalCardModal({
     if (type === "driver") {
       // Replaced parts while this driver was driving!
       return allParts.filter(p => p.driverName && p.driverName.trim().toLowerCase() === cleanTarget);
+    } else if (type === "trailer") {
+      // Replaced parts on this trailer
+      return allParts.filter(p => p.trailerId && p.trailerId.replace(/\*$/, "").trim().toLowerCase() === cleanTarget);
     } else if (type === "vehicle" || type === "machine") {
       // Replaced parts on this vehicle or machine
       return allParts.filter(p => p.vehicleId && p.vehicleId.trim().toLowerCase() === cleanTarget);
@@ -244,6 +249,8 @@ export default function TechnicalCardModal({
         r.workers.some(w => w.trim().toLowerCase() === cleanTarget) ||
         (r.workers.length === 0 && targetCards.some(c => c.id === r.cardId))
       );
+    } else if (type === "trailer") {
+      return allRepairs.filter(r => r.trailerId && r.trailerId.replace(/\*$/, "").trim().toLowerCase() === cleanTarget);
     } else if (type === "vehicle" || type === "machine") {
       return allRepairs.filter(r => r.vehicleId && r.vehicleId.trim().toLowerCase() === cleanTarget);
     } else {
@@ -403,6 +410,8 @@ export default function TechnicalCardModal({
     const profileTitle = 
       type === "driver" ? `البطاقة الفنية للسائق: ${targetName}` :
       type === "worker" ? `البطاقة الفنية للفني / العامل: ${targetName}` :
+      type === "trailer" ? `البطاقة الفنية للمقطورة: ${targetName}` :
+      type === "machine" ? `البطاقة الفنية للآلة / المعدة: ${targetName}` :
       `البطاقة الفنية للمركبة: ${targetName}`;
 
     const partsRows = targetParts.map((p, i) => `
@@ -566,6 +575,20 @@ export default function TechnicalCardModal({
             { label: "بطاقات الصيانة المشارك بها", val: targetCards.length, icon: FileText },
             { label: "المركبات التي باشر صيانتها", val: associatedVehicles.length, icon: Truck },
             { label: "قطع الغيار المرتبطة بمهامه", val: targetParts.length, icon: Layers }
+          ]
+        };
+      case "trailer":
+        return {
+          icon: Layers,
+          badge: "بطاقة فنية لمقطورة معتمدة",
+          color: "purple",
+          headerBg: "bg-purple-600",
+          lightBg: "bg-purple-50 text-purple-700 border-purple-200",
+          stats: [
+            { label: "إجمالي بطاقات الصيانة المقترنة", val: targetCards.length, icon: Calendar },
+            { label: "قطع الغيار المستبدلة للمقطورة", val: targetParts.length, icon: Layers },
+            { label: "الشاحنات التي سحبتها", val: associatedVehicles.length, icon: Truck },
+            { label: "آخر تاريخ دخول مسجل", val: targetCards[0]?.date_in ? targetCards[0].date_in.split("T")[0] : "—", icon: Clock }
           ]
         };
       case "machine":
@@ -755,7 +778,7 @@ export default function TechnicalCardModal({
                 }`}
               >
                 <Truck className="w-3.5 h-3.5" />
-                <span>المركبات التي عمل عليها</span>
+                <span>{type === "trailer" ? "الشاحنات التي سحبتها" : type === "driver" ? "المركبات التي قادها" : "المركبات التي عمل عليها"}</span>
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${activeTab === 'vehicles' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'}`}>
                   {associatedVehicles.length}
                 </span>
@@ -963,7 +986,7 @@ export default function TechnicalCardModal({
               {type !== "vehicle" ? (
                 <>
                   <div className="text-xs text-slate-500 font-bold px-1">
-                    سجل المركبات والشاحنات التي عمل عليها {type === "driver" ? `السائق (${targetName})` : `الفني (${targetName})`}:
+                    سجل الشاحنات والمركبات المقترنة {type === "trailer" ? `بالمقطورة (${targetName})` : type === "driver" ? `بالسائق (${targetName})` : `بالفني (${targetName})`}:
                   </div>
                   {associatedVehicles.length === 0 ? (
                     <div className="p-8 text-center text-slate-400 text-xs bg-slate-50 rounded-xl">
