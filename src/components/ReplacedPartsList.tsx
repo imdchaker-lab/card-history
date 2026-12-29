@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { MaintenanceCard, PartItem } from "../types";
 import TechnicalCardModal, { ProfileType } from "./TechnicalCardModal";
+import { normalizeDateToIso, getDateTimestamp } from "../utils/dateUtils";
 import { 
   Wrench, 
   Search, 
@@ -42,6 +43,7 @@ interface FlattenedPart {
   partId: string;
   partName: string;
   partDate: string;
+  sortTimestamp: number;
   partTarget?: 'vehicle' | 'trailer' | 'machine';
   cardId: string;
   vehicleId: string;
@@ -192,10 +194,15 @@ export default function ReplacedPartsList({
     }
 
     parsedParts.forEach(part => {
+      const rawDate = part.date || card.date_out || card.date_in || "";
+      const normalizedDate = normalizeDateToIso(rawDate);
+      const sortTimestamp = getDateTimestamp(rawDate, card.date_out || card.date_in);
+
       allReplacedParts.push({
         partId: part.id,
         partName: part.name,
-        partDate: part.date.substring(0, 10),
+        partDate: normalizedDate,
+        sortTimestamp,
         partTarget: (part.target as any) || (isMachineCard ? "machine" : "vehicle"),
         cardId: card.id,
         vehicleId: isMachineCard ? (machineName || "آلة ورشة") : (card.vehicle_id || ""),
@@ -211,8 +218,16 @@ export default function ReplacedPartsList({
     });
   });
 
-  // Sort parts by date desc
-  allReplacedParts.sort((a, b) => b.partDate.localeCompare(a.partDate) || b.cardId.localeCompare(a.cardId));
+  // Sort parts chronologically descending (newest date/time first, across vehicles, trailers, and machines)
+  allReplacedParts.sort((a, b) => {
+    if (b.partDate !== a.partDate) {
+      return b.partDate.localeCompare(a.partDate);
+    }
+    if (b.sortTimestamp !== a.sortTimestamp) {
+      return b.sortTimestamp - a.sortTimestamp;
+    }
+    return b.cardId.localeCompare(a.cardId, undefined, { numeric: true });
+  });
 
   // Category counts
   const vehiclePartsCount = allReplacedParts.filter(p => p.partTarget === "vehicle" && p.itemType !== "machine" && !p.cardId.startsWith("MC-")).length;

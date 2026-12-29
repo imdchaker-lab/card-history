@@ -1,0 +1,72 @@
+================================================================================
+متطلبات نظام إدارة بطاقة صيانة المركبات والأسطول
+FLEET & VEHICLE MAINTENANCE MANAGEMENT SYSTEM REQUIREMENTS
+================================================================================
+
+1. متطلبات بيئة التشغيل الأساسية (PREREQUISITES)
+--------------------------------------------------------------------------------
+- Node.js: الإصدار 18.x أو 20.x أو 22.x LTS (مطلوب)
+- npm: الإصدار 8.x فما فوق (يأتي مدمجاً مع Node.js)
+- أنظمة التشغيل: Windows 10/11, Windows Server, Linux (Ubuntu/Debian), macOS
+- المتصفحات: Google Chrome, Microsoft Edge, Mozilla Firefox, Safari
+
+2. التبعيات والحزم البرمجية (NPM DEPENDENCIES)
+--------------------------------------------------------------------------------
+Production Dependencies:
+- react (^19.0.1)
+- react-dom (^19.0.1)
+- express (^4.21.2)
+- pg (PostgreSQL Client)
+- @electric-sql/pglite (Embedded Local PostgreSQL)
+- lucide-react (^0.546.0)
+- motion (^12.23.24)
+- dotenv (^17.2.3)
+- @google/genai (^2.4.0)
+
+Dev & Build Dependencies:
+- vite (^6.2.3)
+- @vitejs/plugin-react (^5.0.4)
+- tailwindcss (^4.1.14)
+- @tailwindcss/vite (^4.1.14)
+- typescript (~5.8.2)
+- tsx (^4.21.0)
+- esbuild (^0.25.0)
+- @types/node (^22.14.0)
+- @types/express (^4.17.21)
+- @types/pg
+
+3. أوامر التثبيت والتشغيل عبر NPM (COMMANDS)
+--------------------------------------------------------------------------------
+- تثبيت كافة الحزم:
+    npm install
+
+- تشغيل التطبيق في وضع التطوير:
+    npm run dev
+    (سيعمل على الرابط: http://localhost:3000)
+
+- فحص الأنماط والكود (Lint):
+    npm run lint
+
+- بناء التطبيق لوضع الإنتاج:
+    npm run build
+
+- تشغيل التطبيق الجاهز للإنتاج:
+    npm start
+
+4. متطلبات الشبكة والعمل متعدد الأجهزة (LAN MULTI-USER)
+--------------------------------------------------------------------------------
+- المنفذ المستخدم: Port 3000
+- جدار الحماية (Firewall): يجب السماح للمنفذ 3000 بالمرور
+- رابط الشبكة: http://<HOST_IP>:3000
+- يدعم المزامنة اللحظية الفورية (Real-time SSE) بين جميع الحواسيب المتصلة.
+
+5. قاعدة البيانات المحلية PostgreSQL (LOCAL POSTGRESQL DATABASE)
+--------------------------------------------------------------------------------
+- محرك البيانات: PostgreSQL 14+ (أو PostgreSQL مدمج تلقائياً في مجلد ./pgdata)
+- ملف هيكل الجداول: src/db/schema.sql
+- متغيرات الاتصال في ملف .env:
+    DATABASE_URL=postgresql://postgres:password@127.0.0.1:5432/fleet_maintenance
+    (أو PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE)
+- يتم إنشاء الجداول وترحيل البيانات السابقة من maintenance.db و config.json تلقائياً عند التشغيل.
+- يدعم التصدير والاستيراد بنقرة زر بصيغ JSON و CSV بالإضافة إلى pg_dump.
+================================================================================

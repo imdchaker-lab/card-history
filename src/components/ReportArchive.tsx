@@ -5,6 +5,7 @@
 
 import React, { useState, useMemo } from "react";
 import { MaintenanceCard, PartItem } from "../types";
+import { normalizeDateToIso } from "../utils/dateUtils";
 import { Search, Printer, Calendar, ShieldAlert, CheckCircle, FileSpreadsheet, Eye, MoreHorizontal, Download, Trash2, Clock, EyeOff, X, Wrench, Hammer, Cpu, Plus, Users, UserCheck, CheckCircle2, ClipboardList, SlidersHorizontal, RotateCcw, Filter, Phone, AlertTriangle } from "lucide-react";
 
 // Arabic normalization helper to match various Arabic spellings (e.g., أ, إ, آ, ا and ة, ه and ى, ي and remove tashkeel)
@@ -236,7 +237,7 @@ export default function ReportArchive({
       if (!cardDateStr) {
         matchesDate = false;
       } else {
-        const cDate = cardDateStr.substring(0, 10);
+        const cDate = normalizeDateToIso(cardDateStr);
         if (filterStartDate && cDate < filterStartDate) matchesDate = false;
         if (filterEndDate && cDate > filterEndDate) matchesDate = false;
       }

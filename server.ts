@@ -5,9 +5,23 @@
 
 import express from "express";
 import path from "path";
-import fs from "fs";
 import os from "os";
 import { createServer as createViteServer } from "vite";
+import {
+  initDatabase,
+  closeDatabase,
+  getAppConfig,
+  saveAppConfig,
+  getAllCards,
+  getCardById,
+  findActiveDuplicateCard,
+  getNextSerialId,
+  upsertCard,
+  deleteCardById,
+  clearAllCards,
+  replaceAllCards,
+} from "./src/db/postgres.ts";
+import { normalizeDateTimeToIso } from "./src/utils/dateUtils.ts";
 
 interface VehicleSpec {
   model?: string;
@@ -701,181 +715,18 @@ const DEFAULT_MONTHLY_REPORT_TEMPLATE = `<!DOCTYPE html>
 </body>
 </html>`;
 
-const CONFIG_PATH = path.join(process.cwd(), "config.json");
-const DEFAULT_DB_PATH = path.join(process.cwd(), "maintenance.db");
+const DEFAULT_TEMPLATES = {
+  html_template: DEFAULT_HTML_TEMPLATE,
+  daily_report_template: DEFAULT_DAILY_REPORT_TEMPLATE,
+  monthly_report_template: DEFAULT_MONTHLY_REPORT_TEMPLATE,
+};
 
-// Load Configuration safely
-function loadConfig(): AppConfig {
-  let config: AppConfig;
-  try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      const data = fs.readFileSync(CONFIG_PATH, "utf-8");
-      config = JSON.parse(data);
-    } else {
-      config = {
-        db_path: "./maintenance.db",
-        default_vehicles: [],
-        default_drivers: [],
-        default_work_teams: [],
-        default_workers: [],
-        default_trailers: [],
-        default_machines: [],
-        vehicle_specs: {},
-        trailer_specs: {},
-        machine_specs: {},
-        html_template: ""
-      };
-    }
-  } catch (error) {
-    console.error("Error loading config.json, using fallback defaults:", error);
-    config = {
-      db_path: "./maintenance.db",
-      default_vehicles: [],
-      default_drivers: [],
-      default_work_teams: [],
-      default_workers: [],
-      default_trailers: [],
-      default_machines: [],
-      vehicle_specs: {},
-      trailer_specs: {},
-      machine_specs: {},
-      html_template: ""
-    };
-  }
-
-  // Backwards compatibility / defaults
-  if (!config.html_template) {
-    config.html_template = DEFAULT_HTML_TEMPLATE;
-  }
-  if (!config.daily_report_template) {
-    config.daily_report_template = DEFAULT_DAILY_REPORT_TEMPLATE;
-  }
-  if (!config.monthly_report_template) {
-    config.monthly_report_template = DEFAULT_MONTHLY_REPORT_TEMPLATE;
-  }
-  if (!config.driver_phones) {
-    config.driver_phones = {};
-  }
-  if (!config.worker_phones) {
-    config.worker_phones = {};
-  }
-  if (!config.vehicle_specs) {
-    config.vehicle_specs = {};
-  }
-  if (!config.trailer_specs) {
-    config.trailer_specs = {};
-  }
-  if (!config.default_vehicles) {
-    config.default_vehicles = [];
-  }
-  if (!config.default_drivers) {
-    config.default_drivers = [];
-  }
-  if (!config.default_workers) {
-    config.default_workers = [];
-  }
-  if (!config.default_work_teams) {
-    config.default_work_teams = [];
-  }
-  if (!config.default_trailers) {
-    config.default_trailers = [];
-  }
-
-  // Auto-sync valid historical trailers from maintenance database
-  try {
-    const dbFilePath = config.db_path || "./maintenance.db";
-    if (fs.existsSync(dbFilePath)) {
-      const dbCards = loadDatabase(dbFilePath);
-      const invalidKeywords = ["بدون", "بلاش", "بلا", "لاشي", "الحافلة", "—", "-"];
-      let added = false;
-      dbCards.forEach(c => {
-        const t = (c.trailer_id || "").replace(/\*$/, "").trim();
-        if (t && t.length >= 2 && !invalidKeywords.some(k => t.includes(k))) {
-          if (!config.default_trailers.some(dt => dt.trim().toLowerCase() === t.toLowerCase())) {
-            config.default_trailers.push(t);
-            added = true;
-          }
-        }
-      });
-      if (added) {
-        config.default_trailers.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      }
-    }
-  } catch (e) {
-    // ignore
-  }
-
-  if (!config.default_machines) {
-    config.default_machines = [];
-  }
-  if (!config.machine_specs) {
-    config.machine_specs = {};
-  }
-
-  return config;
+async function loadConfig(): Promise<AppConfig> {
+  return await getAppConfig(DEFAULT_TEMPLATES);
 }
 
-// Save Configuration safely with atomic write
-function saveConfig(config: AppConfig) {
-  const tempPath = `${CONFIG_PATH}.${Date.now()}.${Math.random().toString(36).substring(2, 6)}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, JSON.stringify(config, null, 2), "utf-8");
-    fs.renameSync(tempPath, CONFIG_PATH);
-  } catch (error) {
-    console.error("Error saving config.json:", error);
-    try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    } catch {}
-  }
-}
-
-// Load Database safely
-function loadDatabase(dbPath: string): MaintenanceCard[] {
-  const resolvedPath = path.resolve(process.cwd(), dbPath);
-  try {
-    if (fs.existsSync(resolvedPath)) {
-      const data = fs.readFileSync(resolvedPath, "utf-8");
-      try {
-        const cards: MaintenanceCard[] = JSON.parse(data);
-        let cleaned = false;
-        cards.forEach(c => {
-          if (c.parts && (c.parts.trim() === "[]" || c.parts.trim() === "")) {
-            c.parts = "";
-            cleaned = true;
-          }
-          if (c.repair_details && (c.repair_details.trim() === "[]" || c.repair_details.trim() === "")) {
-            c.repair_details = "";
-            cleaned = true;
-          }
-        });
-        if (cleaned) {
-          saveDatabase(dbPath, cards);
-        }
-        return cards;
-      } catch {
-        // Fallback or read as raw database lines/JSON
-        return [];
-      }
-    }
-  } catch (error) {
-    console.error("Error loading database:", error);
-  }
-  return [];
-}
-
-// Save Database safely with atomic write (prevents corruption on concurrent writes)
-function saveDatabase(dbPath: string, data: MaintenanceCard[]) {
-  const resolvedPath = path.resolve(process.cwd(), dbPath);
-  const tempPath = `${resolvedPath}.${Date.now()}.${Math.random().toString(36).substring(2, 6)}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), "utf-8");
-    fs.renameSync(tempPath, resolvedPath);
-  } catch (error) {
-    console.error("Error saving database file:", error);
-    try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    } catch {}
-  }
+async function saveConfig(config: AppConfig): Promise<void> {
+  await saveAppConfig(config);
 }
 
 // Helper: Determine local IP address in LAN
@@ -1010,6 +861,8 @@ function parsePartsHTMLLocal(partsStr?: string): string {
 }
 
 async function startServer() {
+  await initDatabase();
+
   const app = express();
   const PORT = 3000;
 
@@ -1082,497 +935,479 @@ async function startServer() {
   });
 
   // API - Get App Config
-  app.get("/api/config", (req, res) => {
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    const config = loadConfig();
-    res.json(config);
+  app.get("/api/config", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      const config = await loadConfig();
+      res.json(config);
+    } catch (error: any) {
+      console.error("GET /api/config error:", error);
+      res.status(500).json({ error: error?.message || "فشل تحميل إعدادات النظام" });
+    }
   });
 
   // API - Save HTML template or autocomplete options
-  app.post("/api/config", (req, res) => {
-    const current = loadConfig();
-    const updated = { ...current, ...req.body };
-    saveConfig(updated);
-    broadcastSyncEvent({ type: "config_updated", action: "update", timestamp: Date.now() });
-    res.json({ success: true, config: updated });
+  app.post("/api/config", async (req, res) => {
+    try {
+      const current = await loadConfig();
+      const updated = { ...current, ...req.body, db_path: "postgresql" };
+      await saveConfig(updated);
+      broadcastSyncEvent({ type: "config_updated", action: "update", timestamp: Date.now() });
+      res.json({ success: true, config: updated });
+    } catch (error: any) {
+      console.error("POST /api/config error:", error);
+      res.status(500).json({ error: error?.message || "فشل حفظ إعدادات النظام" });
+    }
   });
 
   // API - Format Database with secret code
-  app.post("/api/database/format", (req, res) => {
-    const { code } = req.body;
-    if (code === "0659155323") {
-      const config = loadConfig();
-      saveDatabase(config.db_path, []);
-      broadcastSyncEvent({ type: "cards_updated", action: "format", summary: "تمت تهيئة قاعدة البيانات", timestamp: Date.now() });
-      res.json({ success: true, message: "تمت تهيئة وفرمطة قاعدة البيانات بالكامل بنجاح!" });
-    } else {
-      res.status(400).json({ error: "رمز التفعيل غير صحيح، يرجى إدخال الرقم الصحيح لإجراء عملية الفرمتة." });
+  app.post("/api/database/format", async (req, res) => {
+    try {
+      const { code } = req.body;
+      if (code === "0659155323") {
+        await clearAllCards();
+        broadcastSyncEvent({ type: "cards_updated", action: "format", summary: "تمت تهيئة قاعدة البيانات", timestamp: Date.now() });
+        res.json({ success: true, message: "تمت تهيئة وفرمطة قاعدة البيانات بالكامل بنجاح!" });
+      } else {
+        res.status(400).json({ error: "رمز التفعيل غير صحيح، يرجى إدخال الرقم الصحيح لإجراء عملية الفرمتة." });
+      }
+    } catch (error: any) {
+      console.error("POST /api/database/format error:", error);
+      res.status(500).json({ error: error?.message || "فشل تهيئة قاعدة البيانات" });
     }
   });
 
   // API - Get list of maintenance cards
-  app.get("/api/cards", (req, res) => {
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    const config = loadConfig();
-    let cards = loadDatabase(config.db_path);
-    
-    // Sort cards so newer entries correspond to descending ID values
-    cards.sort((a, b) => b.id.localeCompare(a.id));
-
-    const { status, search, vehicle_id } = req.query;
-
-    if (status) {
-      cards = cards.filter(c => c.status === status);
+  app.get("/api/cards", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      const { status, search, vehicle_id } = req.query;
+      const cards = await getAllCards({
+        status: status ? String(status) : undefined,
+        vehicle_id: vehicle_id ? String(vehicle_id) : undefined,
+        search: search ? String(search) : undefined,
+      });
+      res.json(cards);
+    } catch (error: any) {
+      console.error("GET /api/cards error:", error);
+      res.status(500).json({ error: error?.message || "فشل تحميل بطاقات الصيانة" });
     }
-    
-    if (vehicle_id) {
-      cards = cards.filter(c => c.vehicle_id === vehicle_id);
-    }
-
-    if (search) {
-      const query = String(search).toLowerCase();
-      cards = cards.filter(c => 
-        c.id.toLowerCase().includes(query) ||
-        c.vehicle_id.toLowerCase().includes(query) ||
-        c.driver_name.toLowerCase().includes(query) ||
-        (c.trailer_id && c.trailer_id.toLowerCase().includes(query)) ||
-        (c.damage_type && c.damage_type.toLowerCase().includes(query))
-      );
-    }
-
-    res.json(cards);
   });
 
   // API - Get single card
-  app.get("/api/cards/:id", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const card = cards.find(c => c.id === req.params.id);
-    
-    if (!card) {
-      return res.status(404).json({ error: "الصيانة غير موجودة" });
+  app.get("/api/cards/:id", async (req, res) => {
+    try {
+      const card = await getCardById(req.params.id);
+      if (!card) {
+        return res.status(404).json({ error: "الصيانة غير موجودة" });
+      }
+      res.json(card);
+    } catch (error: any) {
+      console.error("GET /api/cards/:id error:", error);
+      res.status(500).json({ error: error?.message || "فشل قراءة بطاقة الصيانة" });
     }
-    res.json(card);
   });
 
   // API - Create card (Vehicle Check-in)
-  app.post("/api/cards", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
+  app.post("/api/cards", async (req, res) => {
+    try {
+      const config = await loadConfig();
 
-    const { 
-      vehicle_id, 
-      driver_name, 
-      trailer_id, 
-      damage_type, 
-      date_in, 
-      destination,
-      vehicle_model,
-      vehicle_wheel_config,
-      trailer_type,
-      trailer_wheel_config
-    } = req.body;
-    const trimmedVehicle = vehicle_id ? vehicle_id.trim() : "";
-    const trimmedTrailer = trailer_id ? trailer_id.trim() : "";
-    const trimmedDriver = driver_name ? driver_name.trim() : "";
+      const {
+        vehicle_id,
+        driver_name,
+        trailer_id,
+        damage_type,
+        date_in,
+        destination,
+        vehicle_model,
+        vehicle_wheel_config,
+        trailer_type,
+        trailer_wheel_config
+      } = req.body;
+      const trimmedVehicle = vehicle_id ? String(vehicle_id).trim() : "";
+      const trimmedTrailer = trailer_id ? String(trailer_id).trim() : "";
+      const trimmedDriver = driver_name ? String(driver_name).trim() : "";
 
-    if (!trimmedVehicle && !trimmedTrailer) {
-      return res.status(400).json({ error: "يجب إدخال رقم المركبة أو رقم المقطورة (أحدهما على الأقل)" });
-    }
-    if (!trimmedDriver) {
-      return res.status(400).json({ error: "اسم السائق حقل إجبارى" });
-    }
+      if (!trimmedVehicle && !trimmedTrailer) {
+        return res.status(400).json({ error: "يجب إدخال رقم المركبة أو رقم المقطورة (أحدهما على الأقل)" });
+      }
+      if (!trimmedDriver) {
+        return res.status(400).json({ error: "اسم السائق حقل إجبارى" });
+      }
 
-    // Verify vehicle is already registered in Fleet management
-    if (trimmedVehicle && Array.isArray(config.default_vehicles) && config.default_vehicles.length > 0) {
-      const isRegistered = config.default_vehicles.some(v => v.trim().toLowerCase() === trimmedVehicle.toLowerCase());
-      if (!isRegistered) {
-        return res.status(400).json({ 
-          error: `المركبة (${trimmedVehicle}) غير مسجلة في الأسطول. يجب إضافة المركبة ومواصفاتها أولاً من "إدارة القوائم والأسطول".` 
+      // Verify vehicle is already registered in Fleet management
+      if (trimmedVehicle && Array.isArray(config.default_vehicles) && config.default_vehicles.length > 0) {
+        const isRegistered = config.default_vehicles.some(v => v.trim().toLowerCase() === trimmedVehicle.toLowerCase());
+        if (!isRegistered) {
+          return res.status(400).json({
+            error: `المركبة (${trimmedVehicle}) غير مسجلة في الأسطول. يجب إضافة المركبة ومواصفاتها أولاً من "إدارة القوائم والأسطول".`
+          });
+        }
+      }
+
+      // Verify trailer is registered if provided
+      if (trimmedTrailer && trimmedTrailer !== "—" && trimmedTrailer !== "بدون" && Array.isArray(config.default_trailers) && config.default_trailers.length > 0) {
+        const isTrailerRegistered = config.default_trailers.some(t => t.trim().toLowerCase() === trimmedTrailer.toLowerCase());
+        if (!isTrailerRegistered) {
+          return res.status(400).json({
+            error: `المقطورة (${trimmedTrailer}) غير مسجلة في قائمة المقطورات المعتمدة. يجب إضافتها أولاً من "إدارة القوائم والأسطول".`
+          });
+        }
+      }
+
+      // Check for existing active duplicate vehicle or trailer (in workshop or parking)
+      const existingActive = await findActiveDuplicateCard(trimmedVehicle, trimmedTrailer);
+
+      if (existingActive) {
+        const locLabel = existingActive.destination === "parking" ? "موقف المركبات" : "الورشة الفنية";
+        return res.status(409).json({
+          error: `المركبة موجودة بالفعل بالنظام وتتواجد حالياً في ${locLabel} برقم بطاقة (${existingActive.id}). لا يمكن إدخالها مرتين!`,
+          duplicateCard: existingActive,
+          location: existingActive.destination === "parking" ? "parking" : "workshop"
         });
       }
-    }
 
-    // Verify trailer is registered if provided
-    if (trimmedTrailer && trimmedTrailer !== "—" && trimmedTrailer !== "بدون" && Array.isArray(config.default_trailers) && config.default_trailers.length > 0) {
-      const isTrailerRegistered = config.default_trailers.some(t => t.trim().toLowerCase() === trimmedTrailer.toLowerCase());
-      if (!isTrailerRegistered) {
-        return res.status(400).json({ 
-          error: `المقطورة (${trimmedTrailer}) غير مسجلة في قائمة المقطورات المعتمدة. يجب إضافتها أولاً من "إدارة القوائم والأسطول".` 
-        });
+      // Generate Sequence Serial
+      const year = new Date().getFullYear();
+      const prefix = `MV-${year}-`;
+      const serialId = await getNextSerialId(prefix);
+
+      const targetDestination: "workshop" | "parking" = destination === "parking" ? "parking" : "workshop";
+
+      // Strictly lookup registered fleet specifications for vehicle and trailer
+      const matchedVehicleKey = config.default_vehicles?.find(v => v.trim().toLowerCase() === trimmedVehicle.toLowerCase()) || trimmedVehicle;
+      const matchedTrailerKey = config.default_trailers?.find(t => t.trim().toLowerCase() === trimmedTrailer.toLowerCase()) || trimmedTrailer;
+
+      const registeredVehicleSpec = config.vehicle_specs?.[matchedVehicleKey] || config.vehicle_specs?.[trimmedVehicle];
+      const registeredTrailerSpec = config.trailer_specs?.[matchedTrailerKey] || config.trailer_specs?.[trimmedTrailer];
+
+      const resolvedVehicleModel = registeredVehicleSpec?.model || vehicle_model?.trim() || "";
+      const resolvedVehicleWheels = registeredVehicleSpec?.wheel_config || vehicle_wheel_config?.trim() || "";
+      const resolvedTrailerType = registeredTrailerSpec?.type || trailer_type?.trim() || "";
+      const resolvedTrailerWheels = registeredTrailerSpec?.axles || trailer_wheel_config?.trim() || "";
+
+      const newCard: MaintenanceCard = {
+        id: serialId,
+        vehicle_id: trimmedVehicle,
+        driver_name: trimmedDriver,
+        trailer_id: trimmedTrailer,
+        damage_type: damage_type ? String(damage_type).trim() : "",
+        date_in: date_in || new Date().toISOString().split("T")[0],
+        destination: targetDestination,
+        status: "check_in",
+        vehicle_model: resolvedVehicleModel,
+        vehicle_wheel_config: resolvedVehicleWheels,
+        trailer_type: resolvedTrailerType,
+        trailer_wheel_config: resolvedTrailerWheels
+      };
+
+      await upsertCard(newCard);
+
+      // Notice: We strictly DO NOT add new vehicles or trailers to config.default_vehicles from check-in.
+      // Vehicles and trailers are ONLY added via Lists & Fleet Management as instructed.
+      if (trimmedDriver && !config.default_drivers.includes(trimmedDriver)) {
+        config.default_drivers.push(trimmedDriver);
+        await saveConfig(config);
       }
-    }
 
-    // Check for existing active duplicate vehicle or trailer (in workshop or parking)
-    const existingActive = cards.find(c => {
-      if (c.status === "completed") return false;
-      const matchVehicle = !!trimmedVehicle && !!c.vehicle_id && c.vehicle_id.trim().toLowerCase() === trimmedVehicle.toLowerCase();
-      const matchTrailer = !!trimmedTrailer && !!c.trailer_id && c.trailer_id.trim().toLowerCase() === trimmedTrailer.toLowerCase();
-      return matchVehicle || matchTrailer;
-    });
+      res.status(201).json({ success: true, card: newCard });
 
-    if (existingActive) {
-      const locLabel = existingActive.destination === "parking" ? "موقف المركبات" : "الورشة الفنية";
-      return res.status(409).json({
-        error: `المركبة موجودة بالفعل بالنظام وتتواجد حالياً في ${locLabel} برقم بطاقة (${existingActive.id}). لا يمكن إدخالها مرتين!`,
-        duplicateCard: existingActive,
-        location: existingActive.destination === "parking" ? "parking" : "workshop"
+      // Real-Time LAN broadcast to all other computers
+      broadcastSyncEvent({
+        type: "cards_updated",
+        action: "create",
+        card: newCard,
+        cardId: newCard.id,
+        summary: `تم تسجيل دخول مركبة جديدة: ${newCard.vehicle_id || newCard.trailer_id || ""}`,
+        timestamp: Date.now()
       });
+    } catch (error: any) {
+      console.error("POST /api/cards error:", error);
+      res.status(500).json({ error: error?.message || "فشل تسجيل بطاقة الدخول" });
     }
-
-    // Generate Sequence Serial
-    const year = new Date().getFullYear();
-    const prefix = `MV-${year}-`;
-    const yearCards = cards.filter(c => c.id.startsWith(prefix));
-    
-    let maxNum = 0;
-    yearCards.forEach(c => {
-      const numPart = parseInt(c.id.slice(prefix.length), 10);
-      if (!isNaN(numPart) && numPart > maxNum) {
-        maxNum = numPart;
-      }
-    });
-
-    const nextNum = maxNum + 1;
-    const serialId = `${prefix}${String(nextNum).padStart(4, "0")}`;
-
-    const targetDestination: 'workshop' | 'parking' = destination === "parking" ? "parking" : "workshop";
-
-    // Strictly lookup registered fleet specifications for vehicle and trailer
-    const matchedVehicleKey = config.default_vehicles?.find(v => v.trim().toLowerCase() === trimmedVehicle.toLowerCase()) || trimmedVehicle;
-    const matchedTrailerKey = config.default_trailers?.find(t => t.trim().toLowerCase() === trimmedTrailer.toLowerCase()) || trimmedTrailer;
-
-    const registeredVehicleSpec = config.vehicle_specs?.[matchedVehicleKey] || config.vehicle_specs?.[trimmedVehicle];
-    const registeredTrailerSpec = config.trailer_specs?.[matchedTrailerKey] || config.trailer_specs?.[trimmedTrailer];
-
-    const resolvedVehicleModel = registeredVehicleSpec?.model || vehicle_model?.trim() || "";
-    const resolvedVehicleWheels = registeredVehicleSpec?.wheel_config || vehicle_wheel_config?.trim() || "";
-    const resolvedTrailerType = registeredTrailerSpec?.type || trailer_type?.trim() || "";
-    const resolvedTrailerWheels = registeredTrailerSpec?.axles || trailer_wheel_config?.trim() || "";
-
-    const newCard: MaintenanceCard = {
-      id: serialId,
-      vehicle_id: trimmedVehicle,
-      driver_name: trimmedDriver,
-      trailer_id: trimmedTrailer,
-      damage_type: damage_type ? damage_type.trim() : "",
-      date_in: date_in || new Date().toISOString().split("T")[0],
-      destination: targetDestination,
-      status: "check_in",
-      vehicle_model: resolvedVehicleModel,
-      vehicle_wheel_config: resolvedVehicleWheels,
-      trailer_type: resolvedTrailerType,
-      trailer_wheel_config: resolvedTrailerWheels
-    };
-
-    cards.push(newCard);
-    saveDatabase(config.db_path, cards);
-
-    // Notice: We strictly DO NOT add new vehicles or trailers to config.default_vehicles from check-in.
-    // Vehicles and trailers are ONLY added via Lists & Fleet Management as instructed.
-    let updatedConfig = false;
-    if (trimmedDriver && !config.default_drivers.includes(trimmedDriver)) {
-      config.default_drivers.push(trimmedDriver);
-      updatedConfig = true;
-    }
-
-    if (updatedConfig) {
-      saveConfig(config);
-    }
-
-    res.status(201).json({ success: true, card: newCard });
-
-    // Real-Time LAN broadcast to all other computers
-    broadcastSyncEvent({
-      type: "cards_updated",
-      action: "create",
-      card: newCard,
-      cardId: newCard.id,
-      summary: `تم تسجيل دخول مركبة جديدة: ${newCard.vehicle_id || newCard.trailer_id || ''}`,
-      timestamp: Date.now()
-    });
   });
 
   // API - Record Direct Machine Maintenance (Issue spare part to a machine without vehicle check-in)
-  app.post("/api/machines/maintenance", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
+  app.post("/api/machines/maintenance", async (req, res) => {
+    try {
+      const config = await loadConfig();
 
-    const { 
-      machine_name, 
-      part_name, 
-      worker_name, 
-      date, 
-      notes, 
-      quantity 
-    } = req.body;
+      const {
+        machine_name,
+        part_name,
+        worker_name,
+        date,
+        notes,
+        quantity
+      } = req.body;
 
-    const trimmedMachine = machine_name ? String(machine_name).trim() : "";
-    const trimmedPart = part_name ? String(part_name).trim() : "";
-    const trimmedWorker = worker_name ? String(worker_name).trim() : "";
-    const trimmedNotes = notes ? String(notes).trim() : "";
-    const trimmedQty = quantity ? String(quantity).trim() : "";
+      const trimmedMachine = machine_name ? String(machine_name).trim() : "";
+      const trimmedPart = part_name ? String(part_name).trim() : "";
+      const trimmedWorker = worker_name ? String(worker_name).trim() : "";
+      const trimmedNotes = notes ? String(notes).trim() : "";
+      const trimmedQty = quantity ? String(quantity).trim() : "";
 
-    if (!trimmedMachine) {
-      return res.status(400).json({ error: "اسم الآلة أو المعدة حقل إجباري" });
-    }
-    if (!trimmedPart) {
-      return res.status(400).json({ error: "اسم وتفاصيل قطعة الغيار المصروفة حقل إجباري" });
-    }
-    if (!trimmedWorker) {
-      return res.status(400).json({ error: "اسم العامل / الفني القائم بتركيب القطعة حقل إجباري" });
-    }
-
-    // Auto-register machine in default_machines if not already present
-    let configUpdated = false;
-    if (!Array.isArray(config.default_machines)) {
-      config.default_machines = [];
-    }
-    if (!config.default_machines.includes(trimmedMachine)) {
-      config.default_machines.push(trimmedMachine);
-      configUpdated = true;
-    }
-    if (trimmedWorker && Array.isArray(config.default_workers) && !config.default_workers.includes(trimmedWorker)) {
-      config.default_workers.push(trimmedWorker);
-      configUpdated = true;
-    }
-    if (configUpdated) {
-      saveConfig(config);
-    }
-
-    // Format current date if not provided
-    let dateStr = date ? String(date).trim() : "";
-    if (!dateStr) {
-      const now = new Date();
-      const dd = String(now.getDate()).padStart(2, "0");
-      const mm = String(now.getMonth() + 1).padStart(2, "0");
-      const yyyy = now.getFullYear();
-      const hh = String(now.getHours()).padStart(2, "0");
-      const min = String(now.getMinutes()).padStart(2, "0");
-      dateStr = `${dd}/${mm}/${yyyy} ${hh}:${min}`;
-    }
-
-    // Generate dedicated sequential Machine Card ID: MC-YYYY-XXXX
-    const year = new Date().getFullYear();
-    const prefix = `MC-${year}-`;
-    const machineCardsThisYear = cards.filter(c => c.id && c.id.startsWith(prefix));
-    
-    let maxSeq = 0;
-    machineCardsThisYear.forEach(c => {
-      const numPart = parseInt(c.id.replace(prefix, ""), 10);
-      if (!isNaN(numPart) && numPart > maxSeq) {
-        maxSeq = numPart;
+      if (!trimmedMachine) {
+        return res.status(400).json({ error: "اسم الآلة أو المعدة حقل إجباري" });
       }
-    });
-    const nextSeq = maxSeq + 1;
-    const serialId = `${prefix}${String(nextSeq).padStart(4, "0")}`;
+      if (!trimmedPart) {
+        return res.status(400).json({ error: "اسم وتفاصيل قطعة الغيار المصروفة حقل إجباري" });
+      }
+      if (!trimmedWorker) {
+        return res.status(400).json({ error: "اسم العامل / الفني القائم بتركيب القطعة حقل إجباري" });
+      }
 
-    const formattedPartDesc = trimmedQty ? `${trimmedPart} (الكمية: ${trimmedQty})` : trimmedPart;
+      // Auto-register machine in default_machines if not already present
+      let configUpdated = false;
+      if (!Array.isArray(config.default_machines)) {
+        config.default_machines = [];
+      }
+      if (!config.default_machines.includes(trimmedMachine)) {
+        config.default_machines.push(trimmedMachine);
+        configUpdated = true;
+      }
+      if (trimmedWorker && Array.isArray(config.default_workers) && !config.default_workers.includes(trimmedWorker)) {
+        config.default_workers.push(trimmedWorker);
+        configUpdated = true;
+      }
+      if (configUpdated) {
+        await saveConfig(config);
+      }
 
-    const newCard: MaintenanceCard = {
-      id: serialId,
-      vehicle_id: trimmedMachine,
-      driver_name: "صيانة آلة / معدة",
-      damage_type: trimmedNotes || `صيانة دورية وصرف قطعة غيار: ${trimmedPart}`,
-      date_in: dateStr,
-      date_out: dateStr,
-      destination: "workshop",
-      status: "completed",
-      item_type: "machine",
-      machine_name: trimmedMachine,
-      vehicle_model: "آلة ورشة ثابتة",
-      worker_name: trimmedWorker,
-      parts: JSON.stringify([{
-        id: `part_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-        name: formattedPartDesc,
-        date: dateStr,
-        target: "machine",
-        workerName: trimmedWorker,
-        machineName: trimmedMachine
-      }]),
-      repair_details: JSON.stringify([{
-        description: trimmedNotes || `تركيب وصيانة قطعة غيار: ${formattedPartDesc}`,
-        workers: [trimmedWorker]
-      }])
-    };
+      // Format current date in ISO YYYY-MM-DDTHH:mm so chronological sorting matches all vehicle cards
+      let dateStr = date ? normalizeDateTimeToIso(String(date).trim()) : "";
+      if (!dateStr) {
+        const now = new Date();
+        const dd = String(now.getDate()).padStart(2, "0");
+        const mm = String(now.getMonth() + 1).padStart(2, "0");
+        const yyyy = now.getFullYear();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const min = String(now.getMinutes()).padStart(2, "0");
+        dateStr = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+      }
 
-    cards.push(newCard);
-    saveDatabase(config.db_path, cards);
+      // Generate dedicated sequential Machine Card ID: MC-YYYY-XXXX
+      const year = new Date().getFullYear();
+      const prefix = `MC-${year}-`;
+      const serialId = await getNextSerialId(prefix);
 
-    res.status(201).json({ success: true, card: newCard });
+      const formattedPartDesc = trimmedQty ? `${trimmedPart} (الكمية: ${trimmedQty})` : trimmedPart;
 
-    // Real-Time LAN broadcast
-    broadcastSyncEvent({
-      type: "cards_updated",
-      action: "create",
-      card: newCard,
-      cardId: newCard.id,
-      summary: `صيانة آلة: تم صرف وتركيب ${trimmedPart} على ${trimmedMachine} بواسطة الفني ${trimmedWorker}`,
-      timestamp: Date.now()
-    });
+      const newCard: MaintenanceCard = {
+        id: serialId,
+        vehicle_id: trimmedMachine,
+        driver_name: "صيانة آلة / معدة",
+        damage_type: trimmedNotes || `صيانة دورية وصرف قطعة غيار: ${trimmedPart}`,
+        date_in: dateStr,
+        date_out: dateStr,
+        destination: "workshop",
+        status: "completed",
+        item_type: "machine",
+        machine_name: trimmedMachine,
+        vehicle_model: "آلة ورشة ثابتة",
+        worker_name: trimmedWorker,
+        parts: JSON.stringify([{
+          id: `part_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+          name: formattedPartDesc,
+          date: dateStr,
+          target: "machine",
+          workerName: trimmedWorker,
+          machineName: trimmedMachine
+        }]),
+        repair_details: JSON.stringify([{
+          description: trimmedNotes || `تركيب وصيانة قطعة غيار: ${formattedPartDesc}`,
+          workers: [trimmedWorker]
+        }])
+      };
+
+      await upsertCard(newCard);
+
+      res.status(201).json({ success: true, card: newCard });
+
+      // Real-Time LAN broadcast
+      broadcastSyncEvent({
+        type: "cards_updated",
+        action: "create",
+        card: newCard,
+        cardId: newCard.id,
+        summary: `صيانة آلة: تم صرف وتركيب ${trimmedPart} على ${trimmedMachine} بواسطة الفني ${trimmedWorker}`,
+        timestamp: Date.now()
+      });
+    } catch (error: any) {
+      console.error("POST /api/machines/maintenance error:", error);
+      res.status(500).json({ error: error?.message || "فشل تسجيل صيانة الآلة" });
+    }
   });
 
   // API - Transfer Vehicle from Parking to Workshop
-  app.post("/api/cards/:id/transfer-to-workshop", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const cardIndex = cards.findIndex(c => c.id === req.params.id);
+  app.post("/api/cards/:id/transfer-to-workshop", async (req, res) => {
+    try {
+      const card = await getCardById(req.params.id);
+      if (!card) {
+        return res.status(404).json({ error: "البطاقة غير موجودة" });
+      }
 
-    if (cardIndex === -1) {
-      return res.status(404).json({ error: "البطاقة غير موجودة" });
+      const nowIso = new Date().toISOString();
+      card.destination = "workshop";
+      card.transferred_to_workshop_at = nowIso;
+
+      await upsertCard(card);
+      res.json({ success: true, message: "تم توجيه المركبة إلى الورشة الفنية بنجاح", card });
+
+      // Real-Time LAN broadcast
+      broadcastSyncEvent({
+        type: "cards_updated",
+        action: "transfer",
+        card,
+        cardId: card.id,
+        summary: `تم توجيه المركبة (${card.vehicle_id || ""}) من الموقف للورشة`,
+        timestamp: Date.now()
+      });
+    } catch (error: any) {
+      console.error("POST /api/cards/:id/transfer-to-workshop error:", error);
+      res.status(500).json({ error: error?.message || "فشل تحويل المركبة إلى الورشة" });
     }
-
-    const nowIso = new Date().toISOString();
-    cards[cardIndex].destination = "workshop";
-    cards[cardIndex].transferred_to_workshop_at = nowIso;
-
-    saveDatabase(config.db_path, cards);
-    res.json({ success: true, message: "تم توجيه المركبة إلى الورشة الفنية بنجاح", card: cards[cardIndex] });
-
-    // Real-Time LAN broadcast
-    broadcastSyncEvent({
-      type: "cards_updated",
-      action: "transfer",
-      card: cards[cardIndex],
-      cardId: cards[cardIndex].id,
-      summary: `تم توجيه المركبة (${cards[cardIndex].vehicle_id || ''}) من الموقف للورشة`,
-      timestamp: Date.now()
-    });
   });
 
   // API - Transfer Vehicle from Workshop to Parking Lot
-  app.post("/api/cards/:id/transfer-to-parking", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const cardIndex = cards.findIndex(c => c.id === req.params.id);
+  app.post("/api/cards/:id/transfer-to-parking", async (req, res) => {
+    try {
+      const card = await getCardById(req.params.id);
+      if (!card) {
+        return res.status(404).json({ error: "البطاقة غير موجودة" });
+      }
 
-    if (cardIndex === -1) {
-      return res.status(404).json({ error: "البطاقة غير موجودة" });
+      const nowIso = new Date().toISOString();
+      card.destination = "parking";
+      card.transferred_to_parking_at = nowIso;
+
+      await upsertCard(card);
+      res.json({ success: true, message: "تم نقل وتوجيه المركبة إلى موقف المركبات والحظيرة بنجاح", card });
+
+      // Real-Time LAN broadcast
+      broadcastSyncEvent({
+        type: "cards_updated",
+        action: "transfer",
+        card,
+        cardId: card.id,
+        summary: `تم نقل المركبة (${card.vehicle_id || card.trailer_id || ""}) من الورشة إلى موقف المركبات`,
+        timestamp: Date.now()
+      });
+    } catch (error: any) {
+      console.error("POST /api/cards/:id/transfer-to-parking error:", error);
+      res.status(500).json({ error: error?.message || "فشل نقل المركبة إلى موقف المركبات" });
     }
-
-    const nowIso = new Date().toISOString();
-    cards[cardIndex].destination = "parking";
-    cards[cardIndex].transferred_to_parking_at = nowIso;
-
-    saveDatabase(config.db_path, cards);
-    res.json({ success: true, message: "تم نقل وتوجيه المركبة إلى موقف المركبات والحظيرة بنجاح", card: cards[cardIndex] });
-
-    // Real-Time LAN broadcast
-    broadcastSyncEvent({
-      type: "cards_updated",
-      action: "transfer",
-      card: cards[cardIndex],
-      cardId: cards[cardIndex].id,
-      summary: `تم نقل المركبة (${cards[cardIndex].vehicle_id || cards[cardIndex].trailer_id || ''}) من الورشة إلى موقف المركبات`,
-      timestamp: Date.now()
-    });
   });
 
   // API - Update card (Maintenance / Check-out)
-  app.put("/api/cards/:id", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const cardIndex = cards.findIndex(c => c.id === req.params.id);
+  app.put("/api/cards/:id", async (req, res) => {
+    try {
+      const originalCard = await getCardById(req.params.id);
+      if (!originalCard) {
+        return res.status(404).json({ error: "البطاقة غير موجودة" });
+      }
 
-    if (cardIndex === -1) {
-      return res.status(404).json({ error: "البطاقة غير موجودة" });
-    }
+      const config = await loadConfig();
+      const updateData = { ...req.body };
 
-    const originalCard = cards[cardIndex];
-    const updateData = req.body;
+      if (typeof updateData.parts === "string" && (updateData.parts.trim() === "[]" || updateData.parts.trim() === "")) {
+        updateData.parts = "";
+      }
+      if (typeof updateData.repair_details === "string" && (updateData.repair_details.trim() === "[]" || updateData.repair_details.trim() === "")) {
+        updateData.repair_details = "";
+      }
 
-    if (typeof updateData.parts === "string" && (updateData.parts.trim() === "[]" || updateData.parts.trim() === "")) {
-      updateData.parts = "";
-    }
-    if (typeof updateData.repair_details === "string" && (updateData.repair_details.trim() === "[]" || updateData.repair_details.trim() === "")) {
-      updateData.repair_details = "";
-    }
+      // Merge changes
+      const updatedCard: MaintenanceCard = {
+        ...originalCard,
+        ...updateData,
+        id: originalCard.id,
+      };
 
-    // Merge changes
-    const updatedCard: MaintenanceCard = {
-      ...originalCard,
-      ...updateData
-    };
-
-    // If changing state to completed or maintenance, clean work_team dynamic list
-    let updatedConfig = false;
-    if (updateData.work_team && !config.default_work_teams.includes(updateData.work_team.trim())) {
-      config.default_work_teams.push(updateData.work_team.trim());
-      updatedConfig = true;
-    }
-    if (updateData.worker_name) {
-      if (!config.default_workers) config.default_workers = [];
-      const workersList = updateData.worker_name.split(/[،,\n\r]+/).map((w: string) => w.trim()).filter((w: string) => w.length > 0);
-      let configUpdatedForWorkers = false;
-      workersList.forEach((worker: string) => {
-        if (!config.default_workers.includes(worker) && worker !== "—" && worker !== "لم يحدد") {
-          config.default_workers.push(worker);
-          configUpdatedForWorkers = true;
-        }
-      });
-      if (configUpdatedForWorkers) {
+      // If changing state to completed or maintenance, clean work_team dynamic list
+      let updatedConfig = false;
+      if (updateData.work_team && !config.default_work_teams.includes(updateData.work_team.trim())) {
+        config.default_work_teams.push(updateData.work_team.trim());
         updatedConfig = true;
       }
+      if (updateData.worker_name) {
+        if (!config.default_workers) config.default_workers = [];
+        const workersList = String(updateData.worker_name).split(/[،,\n\r]+/).map((w: string) => w.trim()).filter((w: string) => w.length > 0);
+        let configUpdatedForWorkers = false;
+        workersList.forEach((worker: string) => {
+          if (!config.default_workers.includes(worker) && worker !== "—" && worker !== "لم يحدد") {
+            config.default_workers.push(worker);
+            configUpdatedForWorkers = true;
+          }
+        });
+        if (configUpdatedForWorkers) {
+          updatedConfig = true;
+        }
+      }
+      if (updatedConfig) {
+        await saveConfig(config);
+      }
+
+      await upsertCard(updatedCard);
+
+      res.json({ success: true, card: updatedCard });
+
+      // Real-Time LAN broadcast
+      broadcastSyncEvent({
+        type: "cards_updated",
+        action: "update",
+        card: updatedCard,
+        cardId: updatedCard.id,
+        summary: `تم تحديث بطاقة الصيانة (${updatedCard.id})`,
+        timestamp: Date.now()
+      });
+    } catch (error: any) {
+      console.error("PUT /api/cards/:id error:", error);
+      res.status(500).json({ error: error?.message || "فشل تحديث بطاقة الصيانة" });
     }
-    if (updatedConfig) {
-      saveConfig(config);
-    }
-
-    cards[cardIndex] = updatedCard;
-    saveDatabase(config.db_path, cards);
-
-    res.json({ success: true, card: updatedCard });
-
-    // Real-Time LAN broadcast
-    broadcastSyncEvent({
-      type: "cards_updated",
-      action: "update",
-      card: updatedCard,
-      cardId: updatedCard.id,
-      summary: `تم تحديث بطاقة الصيانة (${updatedCard.id})`,
-      timestamp: Date.now()
-    });
   });
 
   // API - Delete card (Admin clean up option)
-  app.delete("/api/cards/:id", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const index = cards.findIndex(c => c.id === req.params.id);
+  app.delete("/api/cards/:id", async (req, res) => {
+    try {
+      const deleted = await deleteCardById(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "البطاقة غير موجودة" });
+      }
 
-    if (index === -1) {
-      return res.status(404).json({ error: "البطاقة غير موجودة" });
+      res.json({ success: true });
+
+      // Real-Time LAN broadcast
+      broadcastSyncEvent({
+        type: "cards_updated",
+        action: "delete",
+        cardId: req.params.id,
+        summary: `تم حذف بطاقة الصيانة (${req.params.id})`,
+        timestamp: Date.now()
+      });
+    } catch (error: any) {
+      console.error("DELETE /api/cards/:id error:", error);
+      res.status(500).json({ error: error?.message || "فشل حذف بطاقة الصيانة" });
     }
-
-    cards.splice(index, 1);
-    saveDatabase(config.db_path, cards);
-    res.json({ success: true });
-
-    // Real-Time LAN broadcast
-    broadcastSyncEvent({
-      type: "cards_updated",
-      action: "delete",
-      cardId: req.params.id,
-      summary: `تم حذف بطاقة الصيانة (${req.params.id})`,
-      timestamp: Date.now()
-    });
   });
 
   // API - Export full database and configuration backup
-  app.get("/api/backup/export", (req, res) => {
+  app.get("/api/backup/export", async (req, res) => {
     try {
-      const config = loadConfig();
-      const cards = loadDatabase(config.db_path);
-      
+      const config = await loadConfig();
+      const cards = await getAllCards();
+
       const backupData = {
         backup_version: "2.0",
+        database_engine: "postgresql",
         timestamp: new Date().toISOString(),
-        cards: cards,
-        config: config
+        cards,
+        config
       };
 
       res.setHeader("Content-Type", "application/json");
-      res.setHeader("Content-Disposition", `attachment; filename=maintenance_database_backup_${new Date().toISOString().split('T')[0]}.json`);
+      res.setHeader("Content-Disposition", `attachment; filename=maintenance_database_backup_${new Date().toISOString().split("T")[0]}.json`);
       res.send(JSON.stringify(backupData, null, 2));
     } catch (error: any) {
       console.error("Export backup error:", error);
@@ -1581,7 +1416,7 @@ async function startServer() {
   });
 
   // API - Import full database and configuration backup
-  app.post("/api/backup/import", (req, res) => {
+  app.post("/api/backup/import", async (req, res) => {
     try {
       const { cards, config } = req.body;
 
@@ -1595,24 +1430,28 @@ async function startServer() {
         return res.status(400).json({ error: "محتوى الملف غير متوافق: تنسيق بطاقات الصيانة غير مطابق للشروط الفنية." });
       }
 
-      // Load active config to find the db path
-      const currentConfig = loadConfig();
+      const currentConfig = await loadConfig();
 
-      // Write standard db
-      saveDatabase(currentConfig.db_path, cards);
+      // Replace all cards in PostgreSQL inside a transaction
+      await replaceAllCards(cards);
 
       // Restore configuration lists if present
       if (config) {
-        const mergedConfig = {
+        const mergedConfig: AppConfig = {
           ...currentConfig,
           default_vehicles: Array.from(new Set([...(config.default_vehicles || []), ...currentConfig.default_vehicles])),
+          default_trailers: Array.from(new Set([...(config.default_trailers || []), ...(currentConfig.default_trailers || [])])),
           default_drivers: Array.from(new Set([...(config.default_drivers || []), ...currentConfig.default_drivers])),
           default_work_teams: Array.from(new Set([...(config.default_work_teams || []), ...currentConfig.default_work_teams])),
           default_workers: Array.from(new Set([...(config.default_workers || []), ...currentConfig.default_workers])),
+          default_machines: Array.from(new Set([...(config.default_machines || []), ...(currentConfig.default_machines || [])])),
           driver_phones: { ...(currentConfig.driver_phones || {}), ...(config.driver_phones || {}) },
-          worker_phones: { ...(currentConfig.worker_phones || {}), ...(config.worker_phones || {}) }
+          worker_phones: { ...(currentConfig.worker_phones || {}), ...(config.worker_phones || {}) },
+          vehicle_specs: { ...(currentConfig.vehicle_specs || {}), ...(config.vehicle_specs || {}) },
+          trailer_specs: { ...(currentConfig.trailer_specs || {}), ...(config.trailer_specs || {}) },
+          machine_specs: { ...(currentConfig.machine_specs || {}), ...(config.machine_specs || {}) },
         };
-        saveConfig(mergedConfig);
+        await saveConfig(mergedConfig);
       }
 
       res.json({ success: true, message: "تم استيراد قاعدة البيانات واستعادة النسخة الاحتياطية بنجاح!" });
@@ -1631,16 +1470,17 @@ async function startServer() {
   });
 
   // API - Render HTML Template for printing / export
-  app.get("/api/reports/monthly/render", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const targetMonth = req.query.month ? String(req.query.month).substring(0, 7) : new Date().toISOString().substring(0, 7);
+  app.get("/api/reports/monthly/render", async (req, res) => {
+    try {
+      const config = await loadConfig();
+      const cards = await getAllCards({ status: "completed" });
+      const targetMonth = req.query.month ? String(req.query.month).substring(0, 7) : new Date().toISOString().substring(0, 7);
 
-    const completed = cards.filter(c => {
-      if (c.status !== "completed") return false;
-      const dateStr = c.date_out || c.date_in;
-      return dateStr && dateStr.startsWith(targetMonth);
-    });
+      const completed = cards.filter(c => {
+        if (c.status !== "completed") return false;
+        const dateStr = c.date_out || c.date_in;
+        return dateStr && dateStr.startsWith(targetMonth);
+      });
 
     if (completed.length === 0) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -1740,15 +1580,20 @@ async function startServer() {
     // Strip legacy footer note about trailing sheets if present in custom saved templates
     fullHtml = fullHtml.replace(/<div[^>]*>\s*\*?\s*يتبع هذا الملخص التفاصيل الفنية[\s\S]*?<\/div>/gi, "");
 
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(fullHtml);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.send(fullHtml);
+    } catch (error: any) {
+      console.error("GET /api/reports/monthly/render error:", error);
+      res.status(500).send("<h1>فشل إنشاء التقرير الشهري</h1>");
+    }
   });
 
   // API - Render Daily Report for printing / export
-  app.get("/api/reports/daily/render", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const targetDate = req.query.date ? String(req.query.date).substring(0, 10) : new Date().toISOString().substring(0, 10);
+  app.get("/api/reports/daily/render", async (req, res) => {
+    try {
+      const config = await loadConfig();
+      const cards = await getAllCards();
+      const targetDate = req.query.date ? String(req.query.date).substring(0, 10) : new Date().toISOString().substring(0, 10);
 
     // Filter cards active on the target day
     const dailyCards = cards.filter(c => {
@@ -1878,19 +1723,23 @@ async function startServer() {
       fullHtml = fullHtml.replace(regex, val);
     });
 
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(fullHtml);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.send(fullHtml);
+    } catch (error: any) {
+      console.error("GET /api/reports/daily/render error:", error);
+      res.status(500).send("<h1>فشل إنشاء التقرير اليومي</h1>");
+    }
   });
 
   // API - Render HTML Template for printing / export
-  app.get("/api/cards/:id/render", (req, res) => {
-    const config = loadConfig();
-    const cards = loadDatabase(config.db_path);
-    const card = cards.find(c => c.id === req.params.id);
+  app.get("/api/cards/:id/render", async (req, res) => {
+    try {
+      const config = await loadConfig();
+      const card = await getCardById(req.params.id);
 
-    if (!card) {
-      return res.status(404).send("<h1>البطاقة غير موجودة</h1>");
-    }
+      if (!card) {
+        return res.status(404).send("<h1>البطاقة غير موجودة</h1>");
+      }
 
     let html = config.html_template;
     
@@ -1946,8 +1795,12 @@ async function startServer() {
       html = html.replace(regex, val);
     });
 
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(html);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.send(html);
+    } catch (error: any) {
+      console.error("GET /api/cards/:id/render error:", error);
+      res.status(500).send("<h1>فشل تجهيز بطاقة الطباعة</h1>");
+    }
   });
 
   // Vite Integration
@@ -1965,9 +1818,22 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
+
+  const gracefulShutdown = async () => {
+    server.close(async () => {
+      await closeDatabase().catch(() => {});
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGINT", gracefulShutdown);
+  process.on("SIGTERM", gracefulShutdown);
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error("Fatal error starting server:", err);
+  process.exit(1);
+});

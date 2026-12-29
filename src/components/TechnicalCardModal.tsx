@@ -5,6 +5,7 @@
 
 import React, { useState, useMemo, useRef } from "react";
 import { MaintenanceCard, PartItem } from "../types";
+import { normalizeDateToIso, getDateTimestamp } from "../utils/dateUtils";
 import { 
   X, 
   Printer, 
@@ -129,10 +130,11 @@ export default function TechnicalCardModal({
       }
 
       parsedParts.forEach(part => {
+        const rawDate = part.date || card.date_out || card.date_in || "";
         list.push({
           id: part.id,
           name: part.name,
-          date: part.date.substring(0, 10),
+          date: normalizeDateToIso(rawDate),
           target: part.target || "vehicle",
           cardId: card.id,
           vehicleId: card.vehicle_id || "",
@@ -143,6 +145,12 @@ export default function TechnicalCardModal({
           status: card.status
         });
       });
+    });
+    list.sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      const timeDiff = getDateTimestamp(b.date) - getDateTimestamp(a.date);
+      if (timeDiff !== 0) return timeDiff;
+      return b.cardId.localeCompare(a.cardId, undefined, { numeric: true });
     });
     return list;
   }, [cards]);
