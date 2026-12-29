@@ -25,7 +25,8 @@ import {
   Cog,
   PackageCheck,
   Plus,
-  Check
+  Check,
+  Edit2
 } from "lucide-react";
 
 interface ReplacedPartsListProps {
@@ -76,17 +77,102 @@ export default function ReplacedPartsList({
   const [selectedProfile, setSelectedProfile] = useState<{ type: ProfileType; name: string } | null>(null);
   const [printIframeUrl, setPrintIframeUrl] = useState<string>("");
 
-  // Direct machine spare part dispensation modal states
+  const getTodayIsoDate = () => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  // Direct machine spare part dispensation / editing modal states
   const [showMachineDispenseModal, setShowMachineDispenseModal] = useState(false);
+  const [editingMachineCard, setEditingMachineCard] = useState<MaintenanceCard | null>(null);
+  const [editingPartId, setEditingPartId] = useState<string>("");
   const [dispenseMachine, setDispenseMachine] = useState("");
   const [isCustomMachine, setIsCustomMachine] = useState(false);
   const [dispensePartName, setDispensePartName] = useState("");
   const [dispenseQuantity, setDispenseQuantity] = useState("1");
+  const [dispenseDate, setDispenseDate] = useState(() => getTodayIsoDate());
   const [dispenseWorker, setDispenseWorker] = useState("");
   const [dispenseNotes, setDispenseNotes] = useState("");
   const [isSubmittingDispense, setIsSubmittingDispense] = useState(false);
   const [actionSuccessNotice, setActionSuccessNotice] = useState<string | null>(null);
   const [actionErrorNotice, setActionErrorNotice] = useState<string | null>(null);
+
+  const openCreateMachineModal = () => {
+    setEditingMachineCard(null);
+    setEditingPartId("");
+    setDispenseMachine(defaultMachines[0] || "");
+    setIsCustomMachine(defaultMachines.length === 0);
+    setDispenseWorker(defaultWorkers[0] || "");
+    setDispenseQuantity("1");
+    setDispenseDate(getTodayIsoDate());
+    setDispensePartName("");
+    setDispenseNotes("");
+    setActionErrorNotice(null);
+    setShowMachineDispenseModal(true);
+  };
+
+  const openEditMachineModal = (card: MaintenanceCard) => {
+    const mName = (card.machine_name || card.vehicle_id || "").trim();
+    let parsedPartName = "";
+    let parsedQuantity = "1";
+    let parsedWorker = card.worker_name || "";
+    let parsedDate = normalizeDateToIso(card.date_out || card.date_in) || getTodayIsoDate();
+    let parsedPartId = "";
+
+    const rawParts = (card.parts || "").trim();
+    if (rawParts.startsWith("[")) {
+      try {
+        const arr = JSON.parse(rawParts);
+        if (Array.isArray(arr) && arr.length > 0) {
+          const first = arr[0];
+          parsedPartId = first.id || "";
+          parsedPartName = (first.name || first.description || "").trim();
+          if (first.quantity) {
+            parsedQuantity = String(first.quantity).trim();
+          }
+          if (first.workerName || first.worker) {
+            parsedWorker = String(first.workerName || first.worker).trim();
+          }
+          if (first.date) {
+            parsedDate = normalizeDateToIso(first.date) || parsedDate;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    } else if (rawParts && rawParts !== "[]") {
+      parsedPartName = rawParts;
+    }
+
+    // Extract embedded "(الكمية: X)" suffix so editing quantity does not duplicate it
+    const qtyMatch = parsedPartName.match(/\s*\(الكمية:\s*([^)]+)\)\s*$/);
+    if (qtyMatch) {
+      if (!parsedQuantity || parsedQuantity === "1") {
+        parsedQuantity = qtyMatch[1].trim();
+      }
+      parsedPartName = parsedPartName.replace(/\s*\(الكمية:\s*[^)]+\)\s*$/, "").trim();
+    }
+
+    const defaultAutoNotePrefix = "صيانة دورية وصرف قطعة غيار:";
+    const cleanNotes = card.damage_type && !card.damage_type.startsWith(defaultAutoNotePrefix)
+      ? card.damage_type
+      : "";
+
+    setEditingMachineCard(card);
+    setEditingPartId(parsedPartId);
+    setDispenseMachine(mName);
+    setIsCustomMachine(defaultMachines.length === 0 || !defaultMachines.includes(mName));
+    setDispensePartName(parsedPartName);
+    setDispenseQuantity(parsedQuantity || "1");
+    setDispenseDate(parsedDate);
+    setDispenseWorker(parsedWorker);
+    setDispenseNotes(cleanNotes);
+    setActionErrorNotice(null);
+    setShowMachineDispenseModal(true);
+  };
 
   const triggerPrintCard = (id: string) => {
     const url = `/api/cards/${id}/render`;
@@ -105,42 +191,114 @@ export default function ReplacedPartsList({
     return dateStr.replace("T", " ");
   };
 
-  // Direct machine part dispensation handler
+  // Direct machine part dispensation / update handler
   const handleDispenseMachinePart = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dispenseMachine || !dispensePartName.trim()) {
+    const trimmedMachine = dispenseMachine.trim();
+    const trimmedPart = dispensePartName.trim();
+    const trimmedWorker = dispenseWorker.trim();
+    const trimmedQty = dispenseQuantity.trim() || "1";
+    const trimmedNotes = dispenseNotes.trim();
+    const selectedDate = dispenseDate || getTodayIsoDate();
+
+    if (!trimmedMachine || !trimmedPart) {
       setActionErrorNotice("يرجى اختيار الآلة واسم قطعة الغيار.");
+      return;
+    }
+    if (!trimmedWorker) {
+      setActionErrorNotice("يرجى إدخال اسم العامل / القائم بالتركيب.");
       return;
     }
 
     setIsSubmittingDispense(true);
     setActionErrorNotice(null);
     try {
-      const res = await fetch("/api/machines/maintenance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          machine_name: dispenseMachine,
-          part_name: dispensePartName.trim(),
-          worker_name: dispenseWorker.trim(),
-          quantity: dispenseQuantity.trim() || "1",
-          notes: dispenseNotes.trim()
-        })
-      });
+      if (editingMachineCard) {
+        const formattedPartDesc = trimmedQty ? `${trimmedPart} (الكمية: ${trimmedQty})` : trimmedPart;
+        const originalDateIso = normalizeDateToIso(editingMachineCard.date_out || editingMachineCard.date_in);
+        const existingTimeMatch = (editingMachineCard.date_in || "").match(/[T\s](\d{2}:\d{2})/);
+        const finalDateValue =
+          selectedDate === originalDateIso && existingTimeMatch
+            ? `${selectedDate}T${existingTimeMatch[1]}`
+            : selectedDate;
 
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setActionSuccessNotice(`تم بنجاح تسجيل صرف وتركيب قطعة "${dispensePartName}" للآلة "${dispenseMachine}" (إجراء: ${data.card?.id || ''}).`);
-        setShowMachineDispenseModal(false);
-        setDispenseMachine("");
-        setDispensePartName("");
-        setDispenseQuantity("1");
-        setDispenseWorker("");
-        setDispenseNotes("");
-        if (onRefresh) onRefresh();
-        setTimeout(() => setActionSuccessNotice(null), 4500);
+        const updatedParts = [
+          {
+            id: editingPartId || `part_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+            name: formattedPartDesc,
+            date: finalDateValue,
+            target: "machine",
+            workerName: trimmedWorker,
+            machineName: trimmedMachine,
+            quantity: trimmedQty
+          }
+        ];
+
+        const updatedRepairs = [
+          {
+            description: trimmedNotes || `تركيب وصيانة قطعة غيار: ${formattedPartDesc}`,
+            workers: [trimmedWorker]
+          }
+        ];
+
+        const res = await fetch(`/api/cards/${editingMachineCard.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            vehicle_id: trimmedMachine,
+            machine_name: trimmedMachine,
+            item_type: "machine",
+            date_in: finalDateValue,
+            date_out: finalDateValue,
+            worker_name: trimmedWorker,
+            damage_type: trimmedNotes || `صيانة دورية وصرف قطعة غيار: ${trimmedPart}`,
+            parts: JSON.stringify(updatedParts),
+            repair_details: JSON.stringify(updatedRepairs)
+          })
+        });
+
+        const data = await res.json();
+        if (res.ok && data.success) {
+          setActionSuccessNotice(`تم تحديث بطاقة قطعة غيار الآلة (${editingMachineCard.id}) بنجاح.`);
+          setShowMachineDispenseModal(false);
+          setEditingMachineCard(null);
+          if (selectedCard && selectedCard.id === editingMachineCard.id && data.card) {
+            setSelectedCard(data.card);
+          }
+          if (onRefresh) onRefresh();
+          setTimeout(() => setActionSuccessNotice(null), 4500);
+        } else {
+          setActionErrorNotice(data.error || "فشل تحديث بطاقة قطعة الغيار للآلة.");
+        }
       } else {
-        setActionErrorNotice(data.error || "فشل تسجيل صرف قطعة الغيار للآلة.");
+        const res = await fetch("/api/machines/maintenance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            machine_name: trimmedMachine,
+            part_name: trimmedPart,
+            worker_name: trimmedWorker,
+            quantity: trimmedQty,
+            date: selectedDate,
+            notes: trimmedNotes
+          })
+        });
+
+        const data = await res.json();
+        if (res.ok && data.success) {
+          setActionSuccessNotice(`تم بنجاح تسجيل صرف وتركيب قطعة "${trimmedPart}" للآلة "${trimmedMachine}" (إجراء: ${data.card?.id || ""}).`);
+          setShowMachineDispenseModal(false);
+          setDispenseMachine("");
+          setDispensePartName("");
+          setDispenseQuantity("1");
+          setDispenseDate(getTodayIsoDate());
+          setDispenseWorker("");
+          setDispenseNotes("");
+          if (onRefresh) onRefresh();
+          setTimeout(() => setActionSuccessNotice(null), 4500);
+        } else {
+          setActionErrorNotice(data.error || "فشل تسجيل صرف قطعة الغيار للآلة.");
+        }
       }
     } catch (err) {
       console.error(err);
@@ -562,14 +720,7 @@ export default function ReplacedPartsList({
         <div className="flex flex-wrap items-center gap-2">
           {/* Direct Dispense to Machine Button */}
           <button
-            onClick={() => {
-              setShowMachineDispenseModal(true);
-              setDispenseMachine(defaultMachines[0] || "");
-              setDispenseWorker(defaultWorkers[0] || "");
-              setDispenseQuantity("1");
-              setDispensePartName("");
-              setDispenseNotes("");
-            }}
+            onClick={openCreateMachineModal}
             className="flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-black cursor-pointer transition bg-amber-500 hover:bg-amber-600 text-white shadow-md active:scale-95"
             title="صرف وتركيب قطعة غيار فوراً لآلة أو معدة ورشة دون الحاجة لبطاقة دخول مركبة"
           >
@@ -911,22 +1062,38 @@ export default function ReplacedPartsList({
                         )}
                       </td>
                       <td className="px-5 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const foundCard = cards.find(c => c.id === p.cardId);
-                            if (foundCard) {
-                              setSelectedCard(foundCard);
-                            } else if (onNavigateToCard) {
-                              onNavigateToCard(p.cardId);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white border border-indigo-100 text-indigo-700 font-mono font-black text-[11px] cursor-pointer shadow-2xs hover:shadow-sm active:scale-95 transition-all"
-                          title="انقر لعرض بطاقة المركبة الفنية في نافذة منبثقة مباشرة"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>{p.cardId}</span>
-                        </button>
+                        <div className="inline-flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const foundCard = cards.find(c => c.id === p.cardId);
+                              if (foundCard) {
+                                setSelectedCard(foundCard);
+                              } else if (onNavigateToCard) {
+                                onNavigateToCard(p.cardId);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 hover:text-white border border-indigo-100 text-indigo-700 font-mono font-black text-[11px] cursor-pointer shadow-2xs hover:shadow-sm active:scale-95 transition-all"
+                            title="انقر لعرض بطاقة الصيانة في نافذة منبثقة مباشرة"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>{p.cardId}</span>
+                          </button>
+                          {(p.partTarget === "machine" || p.itemType === "machine" || p.cardId.startsWith("MC-")) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const foundCard = cards.find(c => c.id === p.cardId);
+                                if (foundCard) openEditMachineModal(foundCard);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 hover:text-white border border-amber-200 text-amber-800 font-bold text-[11px] cursor-pointer shadow-2xs active:scale-95 transition-all"
+                              title="تعديل بطاقة قطعة غيار الآلة (الآلة، القطعة، الكمية، التاريخ، العامل)"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              <span>تعديل</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1056,21 +1223,36 @@ export default function ReplacedPartsList({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const foundCard = cards.find(c => c.id === p.cardId);
-                      if (foundCard) {
-                        setSelectedCard(foundCard);
-                      } else if (onNavigateToCard) {
-                        onNavigateToCard(p.cardId);
-                      }
-                    }}
-                    className="w-full flex items-center justify-center gap-1.5 py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg text-xs font-bold border border-indigo-200 transition cursor-pointer min-h-[40px]"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>عرض بطاقة الصيانة ({p.cardId})</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const foundCard = cards.find(c => c.id === p.cardId);
+                        if (foundCard) {
+                          setSelectedCard(foundCard);
+                        } else if (onNavigateToCard) {
+                          onNavigateToCard(p.cardId);
+                        }
+                      }}
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg text-xs font-bold border border-indigo-200 transition cursor-pointer min-h-[40px]"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>عرض البطاقة ({p.cardId})</span>
+                    </button>
+                    {(p.partTarget === "machine" || p.itemType === "machine" || p.cardId.startsWith("MC-")) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const foundCard = cards.find(c => c.id === p.cardId);
+                          if (foundCard) openEditMachineModal(foundCard);
+                        }}
+                        className="flex items-center justify-center gap-1.5 py-2 px-3.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold border border-amber-200 transition cursor-pointer min-h-[40px]"
+                      >
+                        <Edit2 className="w-3.5 h-3.5 text-amber-700" />
+                        <span>تعديل</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1135,6 +1317,17 @@ export default function ReplacedPartsList({
               </div>
 
               <div className="flex items-center gap-2">
+                {(selectedCard.item_type === "machine" || selectedCard.id.startsWith("MC-")) && (
+                  <button
+                    type="button"
+                    onClick={() => openEditMachineModal(selectedCard)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-600 hover:text-white text-amber-800 rounded-lg border border-amber-200 text-xs font-bold transition cursor-pointer"
+                    title="تعديل بيانات بطاقة قطعة غيار الآلة"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>تعديل</span>
+                  </button>
+                )}
                 <button
                   onClick={() => triggerPrintCard(selectedCard.id)}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 rounded-lg border border-blue-100 text-xs font-bold transition cursor-pointer"
@@ -1361,33 +1554,43 @@ export default function ReplacedPartsList({
         </div>
       )}
 
-      {/* Quick Machine Spare Part Dispensation Modal */}
+      {/* Quick Machine Spare Part Dispensation / Edit Modal */}
       {showMachineDispenseModal && (
         <div 
           className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 animate-fadeIn" 
           style={{ direction: 'rtl' }}
           onClick={(e) => {
-            if (e.target === e.currentTarget && !isSubmittingDispense) setShowMachineDispenseModal(false);
+            if (e.target === e.currentTarget && !isSubmittingDispense) {
+              setShowMachineDispenseModal(false);
+              setEditingMachineCard(null);
+            }
           }}
         >
           <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden text-right flex flex-col max-h-[92vh]">
             <div className="p-4 bg-amber-500 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-amber-600 rounded-xl shadow-xs">
-                  <Cog className="w-5 h-5 text-white" />
+                  {editingMachineCard ? <Edit2 className="w-5 h-5 text-white" /> : <Cog className="w-5 h-5 text-white" />}
                 </div>
                 <div>
                   <h3 className="text-sm font-black">
-                    صرف وتركيب قطعة غيار لآلة / معدة ورشة
+                    {editingMachineCard
+                      ? `تعديل بطاقة قطعة غيار لآلة (${editingMachineCard.id})`
+                      : "صرف وتركيب قطعة غيار لآلة / معدة ورشة"}
                   </h3>
                   <p className="text-[11px] text-amber-100 font-semibold mt-0.5">
-                    إجراء مباشر وفوري لصيانة معدات الورشة دون الحاجة لبطاقة دخول مركبة
+                    {editingMachineCard
+                      ? "تحديث تفاصيل الآلة، قطعة الغيار، الكمية، التاريخ، أو العامل المنفذ"
+                      : "إجراء مباشر وفوري لصيانة معدات الورشة دون الحاجة لبطاقة دخول مركبة"}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowMachineDispenseModal(false)}
+                onClick={() => {
+                  setShowMachineDispenseModal(false);
+                  setEditingMachineCard(null);
+                }}
                 className="p-1.5 text-amber-100 hover:text-white hover:bg-amber-600 rounded-lg transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1463,7 +1666,7 @@ export default function ReplacedPartsList({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     الكمية المصروفة
@@ -1474,35 +1677,61 @@ export default function ReplacedPartsList({
                     value={dispenseQuantity}
                     onChange={(e) => setDispenseQuantity(e.target.value)}
                     placeholder="1"
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 text-slate-800 text-center font-mono"
+                    className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 text-slate-800 text-center font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    العامل / القائم بالتركيب <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    disabled={isSubmittingDispense}
-                    value={dispenseWorker}
-                    onChange={(e) => setDispenseWorker(e.target.value)}
-                    placeholder="اكتب اسم العامل أو الفني..."
-                    list="dispense-workers-suggestions"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 text-slate-800"
-                  />
-                  {defaultWorkers.length > 0 && (
-                    <datalist id="dispense-workers-suggestions">
-                      {defaultWorkers.map((w) => (
-                        <option key={w} value={w} />
-                      ))}
-                    </datalist>
-                  )}
-                  <p className="text-[10px] text-slate-400 mt-1 font-medium">
-                    يمكن كتابة اسم أي عامل حر أو خارجي غير مقيد بقائمة العمال الفنيين
-                  </p>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      تاريخ الصرف والتركيب <span className="text-red-500">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={isSubmittingDispense}
+                      onClick={() => setDispenseDate(getTodayIsoDate())}
+                      className="text-[10.5px] text-amber-700 hover:text-amber-800 font-bold underline cursor-pointer"
+                    >
+                      اليوم
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type="date"
+                      required
+                      disabled={isSubmittingDispense}
+                      value={dispenseDate}
+                      onChange={(e) => setDispenseDate(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 text-slate-800 font-mono"
+                    />
+                  </div>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  العامل / القائم بالتركيب <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  disabled={isSubmittingDispense}
+                  value={dispenseWorker}
+                  onChange={(e) => setDispenseWorker(e.target.value)}
+                  placeholder="اكتب اسم العامل أو الفني..."
+                  list="dispense-workers-suggestions"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 text-slate-800"
+                />
+                {defaultWorkers.length > 0 && (
+                  <datalist id="dispense-workers-suggestions">
+                    {defaultWorkers.map((w) => (
+                      <option key={w} value={w} />
+                    ))}
+                  </datalist>
+                )}
+                <p className="text-[10px] text-slate-400 mt-1 font-medium">
+                  يمكن كتابة اسم أي عامل حر أو خارجي غير مقيد بقائمة العمال الفنيين
+                </p>
               </div>
 
               <div>
@@ -1522,7 +1751,10 @@ export default function ReplacedPartsList({
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-150">
                 <button
                   type="button"
-                  onClick={() => setShowMachineDispenseModal(false)}
+                  onClick={() => {
+                    setShowMachineDispenseModal(false);
+                    setEditingMachineCard(null);
+                  }}
                   disabled={isSubmittingDispense}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition cursor-pointer"
                 >
@@ -1534,7 +1766,13 @@ export default function ReplacedPartsList({
                   className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs rounded-xl flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{isSubmittingDispense ? "جارِ التسجيل..." : "تسجيل وصرف القطعة فوراً"}</span>
+                  <span>
+                    {isSubmittingDispense
+                      ? "جارِ الحفظ..."
+                      : editingMachineCard
+                      ? "حفظ التعديلات"
+                      : "تسجيل وصرف القطعة فوراً"}
+                  </span>
                 </button>
               </div>
             </form>

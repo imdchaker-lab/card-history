@@ -5,7 +5,7 @@
 
 import React, { useState, useMemo } from "react";
 import { MaintenanceCard, PartItem } from "../types";
-import { normalizeDateToIso } from "../utils/dateUtils";
+import { normalizeDateToIso, normalizeDateTimeToIso } from "../utils/dateUtils";
 import { Search, Printer, Calendar, ShieldAlert, CheckCircle, FileSpreadsheet, Eye, MoreHorizontal, Download, Trash2, Clock, EyeOff, X, Wrench, Hammer, Cpu, Plus, Users, UserCheck, CheckCircle2, ClipboardList, SlidersHorizontal, RotateCcw, Filter, Phone, AlertTriangle } from "lucide-react";
 
 // Arabic normalization helper to match various Arabic spellings (e.g., أ, إ, آ, ا and ة, ه and ى, ي and remove tashkeel)
@@ -458,6 +458,13 @@ export default function ReportArchive({
     }, 450);
   };
 
+  const toDateTimeLocalValue = (dateStr?: string) => {
+    if (!dateStr) return "";
+    const iso = normalizeDateTimeToIso(dateStr);
+    if (!iso) return "";
+    return iso.includes("T") ? iso.substring(0, 16) : `${iso.substring(0, 10)}T00:00`;
+  };
+
   const handleStartEdit = () => {
     if (!selectedCard) return;
     setEditDiagnosis(selectedCard.diagnosis || "");
@@ -466,9 +473,9 @@ export default function ReportArchive({
     setEditVehicleId(selectedCard.vehicle_id || "");
     setEditTrailerId(selectedCard.trailer_id || "");
     setEditDriverName(selectedCard.driver_name || "");
-    setEditDateIn(selectedCard.date_in || "");
+    setEditDateIn(toDateTimeLocalValue(selectedCard.date_in));
     setEditDamageType(selectedCard.damage_type || "");
-    setEditDateOut(selectedCard.date_out || "");
+    setEditDateOut(toDateTimeLocalValue(selectedCard.date_out));
     
     let loadedParts: PartItem[] = [];
     const cardParts = selectedCard.parts || "";
@@ -481,8 +488,11 @@ export default function ReportArchive({
             .map((item: any, idx: number) => ({
               id: item.id || `part_${idx}_${Date.now()}`,
               name: item.name || item.description || "",
-              date: item.date || "",
-              target: item.target || "vehicle"
+              date: normalizeDateToIso(item.date) || "",
+              target: item.target || (selectedCard.item_type === "machine" || selectedCard.id.startsWith("MC-") ? "machine" : "vehicle"),
+              workerName: item.workerName || item.worker || undefined,
+              machineName: item.machineName || undefined,
+              quantity: item.quantity ? String(item.quantity) : undefined
             }));
         }
       }
@@ -619,16 +629,24 @@ export default function ReportArchive({
     setEditSuccess("");
 
     try {
+      const isMachineCard = selectedCard.item_type === "machine" || selectedCard.id.startsWith("MC-");
+      const finalPartsList = editPartsList.map((p) =>
+        isMachineCard
+          ? { ...p, target: "machine" as const, machineName: editVehicleId.trim(), workerName: finalWorkerName || p.workerName }
+          : p
+      );
+
       const response = await fetch(`/api/cards/${selectedCard.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           diagnosis: editDiagnosis,
           repair_details: validRepairs.length > 0 ? JSON.stringify(validRepairs) : "",
-          parts: editPartsList.length > 0 ? JSON.stringify(editPartsList) : "",
+          parts: finalPartsList.length > 0 ? JSON.stringify(finalPartsList) : "",
           work_team: editWorkTeam,
           worker_name: finalWorkerName,
           vehicle_id: editVehicleId.trim(),
+          ...(isMachineCard ? { machine_name: editVehicleId.trim(), item_type: "machine" } : {}),
           trailer_id: editTrailerId.trim(),
           driver_name: editDriverName.trim(),
           date_in: editDateIn,

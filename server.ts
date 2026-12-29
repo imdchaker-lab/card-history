@@ -1175,16 +1175,15 @@ async function startServer() {
         await saveConfig(config);
       }
 
-      // Format current date in ISO YYYY-MM-DDTHH:mm so chronological sorting matches all vehicle cards
+      // Format date in ISO YYYY-MM-DD[THH:mm] so chronological sorting matches all vehicle cards
+      const now = new Date();
+      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const nowTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
       let dateStr = date ? normalizeDateTimeToIso(String(date).trim()) : "";
       if (!dateStr) {
-        const now = new Date();
-        const dd = String(now.getDate()).padStart(2, "0");
-        const mm = String(now.getMonth() + 1).padStart(2, "0");
-        const yyyy = now.getFullYear();
-        const hh = String(now.getHours()).padStart(2, "0");
-        const min = String(now.getMinutes()).padStart(2, "0");
-        dateStr = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+        dateStr = `${todayIso}T${nowTime}`;
+      } else if (dateStr === todayIso) {
+        dateStr = `${todayIso}T${nowTime}`;
       }
 
       // Generate dedicated sequential Machine Card ID: MC-YYYY-XXXX
@@ -1327,6 +1326,14 @@ async function startServer() {
 
       // If changing state to completed or maintenance, clean work_team dynamic list
       let updatedConfig = false;
+      if ((updatedCard.item_type === "machine" || updatedCard.id.startsWith("MC-")) && updatedCard.machine_name) {
+        if (!Array.isArray(config.default_machines)) config.default_machines = [];
+        const cleanMachine = updatedCard.machine_name.trim();
+        if (cleanMachine && !config.default_machines.includes(cleanMachine)) {
+          config.default_machines.push(cleanMachine);
+          updatedConfig = true;
+        }
+      }
       if (updateData.work_team && !config.default_work_teams.includes(updateData.work_team.trim())) {
         config.default_work_teams.push(updateData.work_team.trim());
         updatedConfig = true;

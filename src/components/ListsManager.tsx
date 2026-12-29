@@ -113,10 +113,19 @@ export default function ListsManager({
   const [newMachineType, setNewMachineType] = useState("");
   const [newMachineLocation, setNewMachineLocation] = useState("");
 
+  const getTodayIsoDate = () => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
   // Direct spare part dispensation modal for workshop machines
   const [dispenseMachineTarget, setDispenseMachineTarget] = useState<string | null>(null);
   const [dispensePartName, setDispensePartName] = useState("");
   const [dispenseQuantity, setDispenseQuantity] = useState("1");
+  const [dispenseDate, setDispenseDate] = useState(() => getTodayIsoDate());
   const [dispenseWorker, setDispenseWorker] = useState("");
   const [dispenseNotes, setDispenseNotes] = useState("");
   const [isSubmittingDispense, setIsSubmittingDispense] = useState(false);
@@ -864,6 +873,7 @@ export default function ListsManager({
           part_name: dispensePartName.trim(),
           worker_name: dispenseWorker.trim(),
           quantity: dispenseQuantity.trim() || "1",
+          date: dispenseDate || getTodayIsoDate(),
           notes: dispenseNotes.trim()
         })
       });
@@ -874,6 +884,7 @@ export default function ListsManager({
         setDispenseMachineTarget(null);
         setDispensePartName("");
         setDispenseQuantity("1");
+        setDispenseDate(getTodayIsoDate());
         setDispenseWorker("");
         setDispenseNotes("");
         onSuccess();
@@ -2793,7 +2804,7 @@ export default function ListsManager({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     الكمية المصروفة
@@ -2809,22 +2820,51 @@ export default function ListsManager({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    الفني / العامل الذي قام بالتركيب <span className="text-red-500">*</span>
-                  </label>
-                  <select
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      تاريخ الصرف والتركيب <span className="text-red-500">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={isSubmittingDispense}
+                      onClick={() => setDispenseDate(getTodayIsoDate())}
+                      className="text-[10.5px] text-amber-700 hover:text-amber-800 font-bold underline cursor-pointer"
+                    >
+                      اليوم
+                    </button>
+                  </div>
+                  <input
+                    type="date"
                     required
                     disabled={isSubmittingDispense}
-                    value={dispenseWorker}
-                    onChange={(e) => setDispenseWorker(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 text-slate-800"
-                  >
-                    <option value="">-- اختر العامل/الفني --</option>
-                    {workers.map((w) => (
-                      <option key={w} value={w}>{w}</option>
-                    ))}
-                  </select>
+                    value={dispenseDate}
+                    onChange={(e) => setDispenseDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 text-slate-800 font-mono"
+                  />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  الفني / العامل الذي قام بالتركيب <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  disabled={isSubmittingDispense}
+                  value={dispenseWorker}
+                  onChange={(e) => setDispenseWorker(e.target.value)}
+                  placeholder="اكتب اسم العامل أو الفني..."
+                  list="lists-dispense-workers-suggestions"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-100 text-slate-800"
+                />
+                {workers.length > 0 && (
+                  <datalist id="lists-dispense-workers-suggestions">
+                    {workers.map((w) => (
+                      <option key={w} value={w} />
+                    ))}
+                  </datalist>
+                )}
               </div>
 
               <div>
